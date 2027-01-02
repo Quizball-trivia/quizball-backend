@@ -15,6 +15,8 @@
  * Each distinct English text is translated once and kept in scripts/.snapshots/translation-cache-<locale>-<model>.json,
  * so repeats and re-runs cost nothing.
  */
+import { brokenNote, brokenWords } from '../src/modules/questions/broken-words.js';
+import { allowedIn, allowWordsOfRun, dropBroken } from '../src/modules/questions/check-words.js';
 import { arabicWriteBudget } from './arabic-write-budget.js';
 import { ITALIAN_CONTENT_RULES, assertItalianReady, italianChoiceCollisions, italianTextProblem, reviewedItalian } from './italian-content-rules.js';
 import { ARABIC_CONTENT_RULES, assertArabicReady, arabicChoiceCollisions, arabicTextProblem } from './arabic-content-rules.js';
@@ -211,6 +213,7 @@ async function main() {
   // transaction-local guard, as the audited Spanish import does.
   // Read in pages: one query for the whole pool runs past the role's statement limit and the pooler drops it.
   type QuestionRow = { id: string; type: string; prompt: Json; payload: Json; explanation: Json; updated_at: string; payload_h?: string };
+  allowWordsOfRun(await allowedIn(sql));
   const rows: QuestionRow[] = [];
   // translate --texts-file: the distinct English texts are read from the database once and kept in the file, so later
   // cache runs (hours of model calls) need no long read over a slow link. One locale only; nothing is written to the DB.
@@ -261,15 +264,21 @@ async function main() {
   for (const [k, c] of [...byTypeLocale.entries()].sort((a, b) => b[1] - a[1])) console.log(`  ${k}: ${c}`);
   if (mode === 'count') return;
   if (!DRY_RUN && PROVIDER === 'openrouter' && !API_KEY) { console.error('ABORT: OPENROUTER_API_KEY missing in .env'); process.exit(1); }
-  const work = LIMIT > 0 ? items.slice(0, LIMIT) : items;
+  // Whole rows only: a limit in the middle of one would leave half a language.
+  const lastRow = LIMIT > 0 ? items[LIMIT - 1]?.row : undefined;
+  const work = lastRow ? items.filter((item, i) => i < LIMIT || item.row === lastRow) : items;
   let filled = 0, failed = 0, updated = 0, skipped = 0;
   if (mode !== 'sample') mkdirSync('scripts/.snapshots', { recursive: true });
 
   // Translate first, with no database work in between: every distinct English text once per locale.
   const cache = new Map(LOCALES.map((l) => [l, loadCache(l)]));
+  // A broken translation is no translation: left in the cache, every later run would find it and refuse it again. Before the checks below, which then
+  // count it as missing.
+  const whole = (locale: string, store: Map<string, string>) => { for (const said of dropBroken(store, locale)) console.error(`${locale}: ${said}, asked for again`); return store; };
   const italian = cache.get('it');
+  if (italian) reviewedItalian(italian);
+  for (const [locale, store] of cache) whole(locale, store);
   if (italian) {
-    reviewedItalian(italian);
     if (mode === 'apply') {
       const planned = work.filter((w) => w.locale === 'it');
       assertItalianReady(planned.map((w) => w.en), italian);
@@ -323,7 +332,7 @@ async function main() {
       const job = jobs[next++];
       for (let attempt = 1; attempt <= 2 && !stop; attempt += 1) {
         try {
-          for (const [en, t] of await translateBatch(job.locale, job.texts)) cache.get(job.locale)!.set(en, t);
+          for (const [en, t] of whole(job.locale, await translateBatch(job.locale, job.texts))) cache.get(job.locale)!.set(en, t);
           misses = 0;
           break;
         } catch (e) {
@@ -385,16 +394,36 @@ async function main() {
           if (!node || node.en !== w.en || (mode !== 'recheck-copies' && !empty(node[w.locale]))) continue;
           chunk.push({ ...w, row, node });
         }
+        const faultOf = (en: string, locale: string): string | null => {
+          const t = cache.get(locale)!.get(en);
+          if (!t) return 'no translation';
+          const broken = brokenWords(t, locale, en);
+          if (broken.length) return brokenNote(broken);
+          return (locale === 'ar' && arabicTextProblem(en, t)) || (locale === 'id' && indonesianTextProblem(en, t)) || (locale === 'it' && italianTextProblem(en, t)) || null;
+        };
+        // One text of a language that cannot be written holds back that language of the question.
+        const half = new Set<string>();
+        if (mode !== 'recheck-copies') for (const row of fresh.values()) for (const l of LOCALES) {
+          const faults = [...nodes(row.prompt), ...nodes(row.payload), ...nodes(row.explanation)].filter((n) => empty(n[l])).flatMap((n) => faultOf(n.en as string, l) ?? []);
+          if (faults.length) { half.add(`${row.id} ${l}`); console.error(`${row.id} ${l}: left empty, ${faults.join('; ')}`); }
+        }
         const touched = new Map<string, QuestionRow>();
         const snapshot: Array<{ id: string; prompt: Json; payload: Json; explanation: Json }> = [];
         for (const b of chunk) {
-          const t = cache.get(b.locale)!.get(b.en);
-          if (!t || (b.locale === 'ar' && arabicTextProblem(b.en, t)) || (b.locale === 'id' && indonesianTextProblem(b.en, t)) || (b.locale === 'it' && italianTextProblem(b.en, t))) { chunkFailed += 1; continue; }
+          if (half.has(`${b.row.id} ${b.locale}`) || faultOf(b.en, b.locale)) { chunkFailed += 1; continue; }
+          const t = cache.get(b.locale)!.get(b.en)!;
           if (!touched.has(b.row.id)) { touched.set(b.row.id, b.row); snapshot.push({ id: b.row.id, prompt: JSON.parse(JSON.stringify(b.row.prompt)), payload: JSON.parse(JSON.stringify(b.row.payload)), explanation: JSON.parse(JSON.stringify(b.row.explanation ?? null)) }); }
           if (mode === 'recheck-copies' ? b.node[b.locale] === b.en : empty(b.node[b.locale])) { b.node[b.locale] = t; chunkFilled += 1; }
         }
         if (touched.size === 0) { failed += chunkFailed; skipped += chunkSkipped; break; }
         // An editor may have filled a choice since preflight. Validate the merged payload before locking it.
+        if (italian) {
+          for (const row of touched.values()) {
+            if (italianChoiceCollisions(row.payload, italian).length) {
+              throw new Error(`Italian choice collision on refreshed question ${row.id}. Chunk not written.`);
+            }
+          }
+        }
         if (arabic) {
           for (const row of touched.values()) {
             if (arabicChoiceCollisions(row.payload, arabic).length) {
@@ -419,6 +448,8 @@ async function main() {
           await tx`SELECT set_config('quizball.campaign_quiz_write', 'on', true)`;
           // Production: the release limits (its role also ends a transaction idle for 15 s).
           await tx`SELECT set_config('lock_timeout', ${PRODUCTION || ARABIC ? '2s' : '10s'}, true), set_config('statement_timeout', ${PRODUCTION || ARABIC ? '15s' : '60s'}, true)`;
+          // Before any question: Kick Off's copies change with their questions under this lock, and every checker takes it first.
+          await tx`SELECT pg_advisory_xact_lock(hashtext('zone_match:publish'))`;
           // One statement per table for the whole chunk (a round trip per row made a full run take hours).
           // Optimistic: a row someone edited while its chunk was being prepared keeps its content.
           // Both rows locked and checked under the lock: an edit to either (a payload-only one too) keeps its content.

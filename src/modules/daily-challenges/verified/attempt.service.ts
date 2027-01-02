@@ -16,6 +16,8 @@ import { recordFinishSafely, type FinishRewards } from '../../rewards/rewards.se
 import { recordGuestFinishSafely } from '../../rewards/rewards.guest.js';
 import { dailyChallengesRepo } from '../daily-challenges.repo.js';
 import { dailyChallengesService } from '../daily-challenges.service.js';
+import { guestMayStillPlay } from '../guest-days.js';
+import { isDeskItem, isLocalDaily, mayStillPlay } from '../local-questions.js';
 import type { DailyChallengeType } from '../daily-challenges.types.js';
 import { verifiedDailies } from './flag.js';
 import { contentGaps } from '../../content-gaps/content-gaps.recorder.js';
@@ -30,7 +32,8 @@ export const MIN_PLAY_MS = 5_000;
 export const REWARD_SOURCE = 'daily_challenge';
 export const rewardGameOf = (type: DailyChallengeType) => `dc:${type}`;
 
-export type AttemptPlayer = { kind: 'member'; userId: string } | { kind: 'guest'; guestId: string };
+/** `country`: of a guest, in a game with questions of their country (guest-days.ts), whose set they get. */
+export type AttemptPlayer = { kind: 'member'; userId: string } | { kind: 'guest'; guestId: string; country?: string };
 
 interface AttemptRow {
   id: string;
@@ -163,6 +166,25 @@ async function save(tx: TransactionSql, row: AttemptRow, bump = true): Promise<v
         score = ${row.score}, state = ${row.state}, ended_at = ${row.ended_at}, result = ${row.result ? q.json(row.result as never) : null},
         version = ${row.version}, updated_at = now()
     WHERE id = ${row.id}`;
+}
+
+/**
+ * Before an item is seen for the first time: a local question that was withdrawn or changed meanwhile, or whose country is switched off,
+ * gives way to the one it had displaced. One that may still be played is an item like any other from here on: what marks it
+ * and what would have stood in go, so no game's view can send them. Sets without such an item ask nothing.
+ */
+async function standIn(tx: TransactionSql, row: AttemptRow, index: number): Promise<void> {
+  const item = row.items[index];
+  if (!isDeskItem(item)) return;
+  const { desk: _desk, version: _version, country: _country, spare, ...own } = item;
+  const stays = row.user_id !== null ? await mayStillPlay(tx, row.user_id, row.challenge_type, item) : await guestMayStillPlay(tx, row.challenge_type, item);
+  row.items = row.items.map((x, k) => (k === index ? (stays ? own : spare) : x));
+  const q = db(tx);
+  await q`UPDATE daily_challenge_attempts SET items = ${q.json(row.items as never)} WHERE id = ${row.id}`;
+  if (stays) return;
+  const userId = row.user_id;
+  // Its history is a nicety: the question itself may be gone from the bank since, and the game goes on.
+  if (userId) await tx.savepoint((sp) => dailyChallengesRepo.recordServedQuestions(userId, [{ id: spare.id, answerKeys: [] }], db(sp))).catch((error) => logger.warn({ err: error, attemptId: row.id }, 'A question that stood in was not written into the history'));
 }
 
 async function lockAttempt(tx: TransactionSql, player: AttemptPlayer, id: string): Promise<AttemptRow> {
@@ -474,8 +496,9 @@ export const dailyChallengeAttempts = {
         throw new DailyChallengeAlreadyCompletedError({ challengeType: type });
       }
       const session = (player.kind === 'member'
-        ? await dailyChallengesService.getChallengeSession(player.userId, type, locale)
-        : await dailyChallengesService.getGuestChallengeSession(type, locale)) as Record<string, unknown>;
+        ? await dailyChallengesService.getChallengeSession(player.userId, type, locale, { kept: true })
+        : isLocalDaily(type) ? await dailyChallengesService.getGuestCountrySession(player.country, type, locale)
+          : await dailyChallengesService.getGuestChallengeSession(type, locale)) as Record<string, unknown>;
       // A concurrent start (another tab) may have won the insert: that attempt is the day's.
       row = (await insertAttempt(player, type, day, String(locale ?? 'en'), session)) ?? (await openAttemptOf(player, type, day));
       if (!row) throw new NotFoundError('Attempt not found');
@@ -486,6 +509,11 @@ export const dailyChallengeAttempts = {
     // mount a game with an unopened item that the server can no longer serve.
     if (view.attempt.state === 'finished') throw new DailyChallengeAlreadyCompletedError({ challengeType: type });
     return { ...row.header, attempt: view.attempt };
+  },
+
+  /** Whether this guest is in the middle of today's set: it may be finished, whatever was switched off since. */
+  async underWay(guestId: string, type: DailyChallengeType): Promise<boolean> {
+    return (await openAttemptOf({ kind: 'guest', guestId }, type, utcDay(new Date()))) !== null;
   },
 
   /** The attempt as it stands (a reload resumes here); a deadline that passed is applied first. */
@@ -501,6 +529,7 @@ export const dailyChallengeAttempts = {
       const first = row.current_index === -1 && index === 0;
       const next = index === row.current_index + 1 && index < row.items.length && Boolean(row.item_states[row.current_index]?.resolved);
       if (!first && !next) return { attempt: toView(row, now), stale: true };
+      await standIn(tx, row, index);
       row.item_states = row.item_states.map((s, k) => (k === index ? rules.initialState(row.items[index], now, row.header) : s));
       row.current_index = index;
       row.item_opened_at = new Date(now);

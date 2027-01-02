@@ -1,3 +1,5 @@
+import type { SeatMoments } from '../modules/moments/moments.constants.js';
+import type { MatchEmote } from '../modules/emotes/emotes.constants.js';
 import type { KarmaMatchView } from '../modules/karma/karma.service.js';
 import type { AnswerCheck } from '../modules/room/games/zone-match/zone-match.answer-check.js';
 import type { Flair } from '../modules/badges/badges.flair.js';
@@ -162,7 +164,7 @@ export interface DraftResumePayload {
 export interface OpponentInfo {
   ballId?: string;
   /** Season 3: the bought ball, celebration and tifo the opponent wears on a 3D set (absent: the free ones). */
-  items?: { ball?: string; celebration?: string; tifo?: string };
+  items?: { ball?: string; celebration?: string; tifo?: string; moments?: SeatMoments };
   /** Season 3 Tic Tac Toe: the frame, title, badges and stadium the opponent wears. */
   flair?: Flair;
   id: string;
@@ -831,6 +833,16 @@ export interface ZoneMatchQueueInfoPayload {
   versions: number[];
 }
 
+/**
+ * A rematch after `matchId`, from this player's seat: `open` (nobody has asked), `asked` (the rival has), `waiting` (this
+ * player has), `closed` (not any more, whatever the reason), `matched` (both did: `nextMatchId`).
+ */
+export interface ZoneMatchRematchPayload {
+  matchId: string;
+  state: 'open' | 'asked' | 'waiting' | 'closed' | 'matched';
+  nextMatchId?: string;
+}
+
 export interface FootballGridMatchFoundPayload {
   matchId: string;
   state: FootballGridState;
@@ -838,8 +850,12 @@ export interface FootballGridMatchFoundPayload {
   opponent: OpponentInfo;
   capabilities: {
     canAddFriend: boolean;
+    /** Says that canAddFriend leaves guests out: a page asks for it before offering to add someone met in a friend room. */
+    guestsChecked: true;
     canChallenge: boolean;
   };
+  /** What the player himself plays when he takes a square, his rival misses or he wins the board (absent: none). */
+  moments?: SeatMoments;
   serverNow: string;
 }
 
@@ -1294,6 +1310,16 @@ export interface Auction2StatePayload {
   own?: { formation: string; tactic: import('../modules/auction/auction.types.js').AuctionTactic | null; tacticReady: boolean; formationReady?: boolean; nextTactic?: import('../modules/auction/auction.types.js').AuctionTactic | null; lineup?: { formation: string; order: string[] } | null; /** His pick in the January window: absent = none yet, null = he signs nobody. */ transfer?: { inId: string; outId: string } | null; /** The number he wrote in the silent auction now open. */ sealed?: { lotId: string; amount: number }; /** What he may send to the room: the free faces and the emotes he has bought. */ emotes?: string[] };
 }
 
+/** What changed since `fromVersion`: applies only to that version; a page with any other asks for a sync. */
+export interface Auction2PatchPayload {
+  matchId: string;
+  fromVersion: number;
+  stateVersion: number;
+  serverNow: string;
+  event: Auction2StateEvent;
+  ops: import('../modules/auction/v2/auction2.patch.js').StatePatchOp[];
+}
+
 /** A reaction sent to the room, shown at the sender's seat. */
 export interface Auction2ReactionPayload {
   matchId: string;
@@ -1338,8 +1364,21 @@ export interface Auction2LotActionPayload {
   lotId: string;
 }
 
+/** The last deal: which of his two cards the last manager of a line takes. */
+export interface Auction2DealPayload {
+  matchId: string;
+  lotId: string;
+  pick: 'named' | 'mystery';
+}
+
 export interface Auction2MatchRefPayload {
   matchId: string;
+}
+
+/** Ranked: the manager whose turn it is blocks one of the packs on the table. */
+export interface Auction2BanPackPayload {
+  matchId: string;
+  slug: string;
 }
 
 export interface Auction2FormationPayload {
@@ -1651,7 +1690,7 @@ export interface ClientToServerEvents {
     ack?: (result:
       /** carry: money-drop only — the amount that survived this question. */
       | { accepted: true; correct: boolean; points: number; elapsedMs: number; carry?: number }
-      | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'invalid' | 'wrong' | 'unsure' | 'locked'; lock_ms?: number }
+      | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'invalid' | 'wrong' | 'unsure' | 'later' | 'locked'; lock_ms?: number }
     ) => void
   ) => void;
   'lobby:resync': () => void;
@@ -1712,11 +1751,13 @@ export interface ClientToServerEvents {
   'auction:bid': (data: AuctionBidPayload) => void;
   'auction2:bid': (data: Auction2BidPayload) => void;
   'auction2:out': (data: Auction2LotActionPayload) => void;
+  'auction2:deal': (data: Auction2DealPayload) => void;
+  'auction2:ban_pack': (data: Auction2BanPackPayload) => void;
   'auction2:formation': (data: Auction2FormationPayload) => void;
   'auction2:tactic': (data: Auction2TacticPayload) => void;
   'auction2:transfer': (data: Auction2TransferPayload) => void;
   'auction2:lineup': (data: Auction2LineupPayload) => void;
-  'auction2:sync': (data?: { matchId?: string }) => void;
+  'auction2:sync': (data?: { matchId?: string; patches?: true }) => void;
   'auction2:forfeit': (data: Auction2MatchRefPayload) => void;
   'auction2:react': (data: Auction2ReactPayload) => void;
   'auction2:speed': (data: Auction2SpeedPayload) => void;
@@ -1737,6 +1778,8 @@ export interface ClientToServerEvents {
   'room:command': (data: { matchId: string; commandId: string; command: unknown }) => void;
   'room:resync': (data: { matchId: string; locale?: string; games?: string[] }) => void;
   'room:leave': (data: { matchId: string; commandId: string }) => void;
+  /** What the player is doing this moment (a category under the finger, a number being typed), for the rival's screen. */
+  'room:signal': (data: { matchId: string; signal: import('./services/room-signals.service.js').RoomSignal }) => void;
   /** A refused answer the player says was right (word games); stored for review, never answered. */
   'room:report': (data: { matchId: string; round: number; text: string }) => void;
   /** Where the player stands in their room's match: answered with room:active + room:sitting_out. */
@@ -1751,6 +1794,9 @@ export interface ClientToServerEvents {
   'karma:get': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
   'karma:vote_start': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
   'karma:vote': (data: { source: 'room' | 'grid' | 'auction'; matchId: string; yes: boolean }) => void;
+  /** The emotes the asker may send in this ranked match: answered with match:emotes. */
+  'match:emotes_get': (data: { source: 'room' | 'grid'; matchId: string }) => void;
+  'match:emote_send': (data: { source: 'room' | 'grid'; matchId: string; kind: MatchEmote }) => void;
   'rank:stakes_get': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
   /** The asker's own standing in a game: answered with rank:me. */
   'rank:me_get': (data: { game: string }) => void;
@@ -1763,6 +1809,8 @@ export interface ClientToServerEvents {
   'zone:search_cancel': (data: { searchId: string; attemptId?: string }) => void;
   /** A searching screen that reconnected: where its search stands (answered with one zone:search_state). */
   'zone:search_sync': (data: { searchId?: string | null; attemptId?: string }) => void;
+  /** Full time of a queue match: can the same two play again (`look`), I want to (`ask`), I'm off (`leave`). */
+  'zone:rematch': (data: { matchId: string; action: 'look' | 'ask' | 'leave' }) => void;
   /** Guest "Play now" (public Tic Tac Toe page): immediate bot pairing, no queue, no rewards. */
   'grid:practice_bot_start': (data?: FootballGridSearchStartPayload) => void;
   'grid:search_cancel': (data: { searchId: string }) => void;
@@ -1844,6 +1892,8 @@ export interface InterServerEvents {
   'lobby:sockets_left': (
     payload: import('./services/lobby-membership.helpers.js').LobbySocketsLeftPayload,
   ) => void;
+  /** Who sees a Kick Off category, or whether it is on, was changed: the catalog in memory is old. */
+  'zone:categories_changed': () => void;
   /** Kick Off bot seats a stopping server let go of: the others take them over at once. */
   'zone:bots_released': (
     seats: Array<{ matchId: string; botUserId: string }>,
@@ -1941,6 +1991,19 @@ export interface GridCheckingPayload {
   until: string;
 }
 
+export interface WlSkyLatePayload {
+  tournamentId: string;
+  attempt_id: string;
+  typed: string;
+  result: 'right' | 'wrong' | 'unsure';
+  /** What the answer is worth, and how much of it is new (a better answer may have been counted already). */
+  points: number;
+  added: number;
+  elapsedMs: number;
+  answer_id?: string;
+  sky?: { name: Record<string, string>; tier: number };
+}
+
 export interface ServerToClientEvents {
   'friends:changed': (event: { friendId: string; read?: boolean }) => void;
   'error': (data: ErrorPayload) => void;
@@ -1954,6 +2017,8 @@ export interface ServerToClientEvents {
   'wl:game_result': (data: WlGameResultEventPayload) => void;
   'wl:final_result': (data: WlFinalResultEventPayload) => void;
   'wl:cancellation': (data: WlCancellationEventPayload) => void;
+  /** To one player: what became of an answer that was checked in the background. */
+  'wl:sky_late': (data: WlSkyLatePayload) => void;
   'presence:online_count': (data: PresenceOnlineCountPayload) => void;
   'notification:new': (data: NotificationPayload) => void;
   'notification:unread_count': (data: NotificationUnreadCountPayload) => void;
@@ -2000,8 +2065,12 @@ export interface ServerToClientEvents {
   'ranked:queue_left': () => void;
   'auction:error': (data: AuctionErrorPayload) => void;
   'auction2:state': (data: Auction2StatePayload) => void;
+  /** Sent beside `auction2:state`; a socket that synced with `patches` gets only this for a change. */
+  'auction2:patch': (data: Auction2PatchPayload) => void;
   'auction2:finished': (data: Auction2FinishedPayload) => void;
   'auction2:reaction': (data: Auction2ReactionPayload) => void;
+  /** A Toxic Cards emote at the table: apart from the reactions, which older pages take for ones they know. */
+  'auction2:emote': (data: Auction2ReactionPayload) => void;
   'auction2:error': (data: AuctionErrorPayload) => void;
   'auction:search_start': (data: AuctionSearchStartedPayload) => void;
   'auction:search_status': (data: AuctionSearchStatusPayload) => void;
@@ -2032,6 +2101,7 @@ export interface ServerToClientEvents {
   'grid:search_state': (data: FootballGridSearchStatePayload) => void;
   'zone:search_state': (data: ZoneMatchSearchStatePayload) => void;
   'zone:queue_info': (data: ZoneMatchQueueInfoPayload) => void;
+  'zone:rematch': (data: ZoneMatchRematchPayload) => void;
   'duel:found': (data: DuelFoundPayload) => void;
   /** Sent on every connect: the player's live duel, or null (a remembered duel has ended). */
   'duel:active': (data: DuelFoundPayload | null) => void;
@@ -2045,11 +2115,16 @@ export interface ServerToClientEvents {
   'room:sitting_out': (data: { matchId: string; lobbyId: string; reason: 'left' | 'out' } | null, meta?: RoomPointerMeta) => void;
   /** A full snapshot (envelope + per-viewer game view); a resync rebuilds the screen from it. */
   'room:state': (data: RoomStatePayload) => void;
+  /** What the rival is doing this moment, ahead of any state; nothing to act on. */
+  'room:signal': (data: { matchId: string; signal: import('./services/room-signals.service.js').RoomSignalOut }) => void;
   'room:search_state': (data: RoomSearchStatePayload) => void;
   'rank:preview': (data: RankPreviewPayload) => void;
   'rank:result': (data: RankResultPayload) => void;
   'rank:stakes': (data: RankStakes) => void;
   'karma:state': (data: KarmaMatchView) => void;
+  'match:emotes': (data: { source: 'room' | 'grid'; matchId: string; owned: MatchEmote[] }) => void;
+  /** One player's emote, sent to everybody at the table (him included). */
+  'match:emote': (data: { source: 'room' | 'grid'; matchId: string; userId: string; kind: MatchEmote; at: string }) => void;
   /** A vote moved: ask again. */
   'karma:changed': () => void;
   'rank:me': (data: { game: string; standing: unknown }) => void;

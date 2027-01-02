@@ -66,10 +66,19 @@ export function proposal(before: Wording, r: Handed): Wording | string {
   return contentHash(after) === contentHash(before) ? 'Nothing was changed' : after;
 }
 
+/** The database is to carry a change of a question to its Kick Off copies (from the release after this one). Who looks after them itself says so, for its transaction. */
+export const ownCopies = (tx: Db) => tx`SELECT set_config('quizball.copies_by_caller', 'on', true)`;
+/** How the log begins to say that a copy went off with its question: only then the database brings it back with it. */
+export const WENT_OFF = 'Its question went off';
+/** Pure: whether a Kick Off copy, a number question made from it included, asks what the question asks, in every language, with the same answer. */
+export function readsAs(copy: Record<string, unknown>, q: Closed): boolean {
+  if (Array.isArray(copy.options)) return contentHash({ ...copy, category: q.category }) === contentHash(q);
+  return contentHash({ prompt: copy.prompt }) === contentHash({ prompt: q.prompt }) && Number((q.options[q.correctIndex]!.en ?? '').replace(/[^0-9.]/g, '') || NaN) === copy.value;
+}
 /** What a Kick Off copy reads and when it was last written or switched. (Not its difficulty, which a nightly program sets.) */
 export const copyVersion = () => sql`md5(payload::text) || '/' || extract(epoch FROM updated_at)`;
 /** Whether a Kick Off copy that went off with a question (`w`: its question_watch) was changed since: then a person has decided about it, or has to. One that went off before its version was kept is always theirs. */
-export const copyTouched = () => sql`EXISTS (SELECT 1 FROM room_pool WHERE game = 'zone_match' AND item_id IN (SELECT jsonb_array_elements_text(w.off_with->'pool'))
+export const copyTouched = () => sql`EXISTS (SELECT 1 FROM room_pool WHERE game = 'zone_match' AND item_id IN (SELECT jsonb_array_elements_text((w.off_with->'pool') || coalesce(w.off_with->'stopped', '[]')))
   AND (enabled OR ${copyVersion()} IS DISTINCT FROM (w.off_with->'copies'->>item_id)))`;
 
 interface Off { id: string; category_id: string; category: string | null; prompt: Text; options: BankOption[]; reason: string | null; failed: number }
@@ -90,7 +99,7 @@ export async function startRepairs(tx: Db, since: Date): Promise<boolean> {
       FROM harness.question_watch w JOIN questions q ON q.id = w.question_id JOIN question_payloads p ON p.question_id = q.id LEFT JOIN categories c ON c.id = q.category_id
      CROSS JOIN LATERAL (SELECT count(*)::int AS rounds FROM harness.content_rounds x WHERE x.game = ${GAME} AND x.status = 'failed' AND x.created_at >= w.off_at
                             AND x.error IS DISTINCT FROM ${SWITCHED_OFF} AND x.asked @> jsonb_build_array(jsonb_build_object('id', q.id))) f
-     WHERE w.off_at IS NOT NULL AND q.status = 'archived' AND q.updated_at <= w.off_at AND NOT ${copyTouched()}
+     WHERE w.off_at IS NOT NULL AND w.off_by IS NULL AND q.status = 'archived' AND q.updated_at <= w.off_at AND NOT ${copyTouched()}
        AND NOT EXISTS (SELECT 1 FROM harness.question_repairs r WHERE r.question_id = q.id AND (r.created_at >= w.off_at OR r.state IN ('writing', 'proposed')))
        AND (SELECT count(*) FROM harness.question_repairs r WHERE r.question_id = q.id) < ${TIMES}
      ORDER BY f.rounds, w.off_at DESC LIMIT ${PER_ROUND}`;
@@ -199,7 +208,9 @@ export function onCopy(copy: { prompt?: Text; options?: Text[] }, before: Pick<W
 }
 
 /** What went off with a question: its Kick Off copies and partner games, and how it read and where it was then (the first time, while something is still off). */
-export interface OffWith { pool: string[]; partner: Array<[string, string]>; text?: Wording; category?: string; /** The version of each copy then. */ copies?: Record<string, string> }
+export interface OffWith { pool: string[]; partner: Array<[string, string]>; text?: Wording; category?: string; /** The version of each copy then. */ copies?: Record<string, string>; /** Copies that were off already: the daily check of Kick Off had stopped them. Never in `pool` too: a server that does not know them would play them. */ stopped?: string[] }
+/** Every copy that may come back with the question. */
+export const waitingCopies = (off: OffWith | null): string[] => [...new Set([...(off?.pool ?? []), ...(off?.stopped ?? [])])];
 export const isMoved = (off: OffWith | null, category: string): boolean => off?.category !== undefined && off.category !== category;
 
 /** Whether a copy that is still off can come back with a later correction. A number question made from the old text cannot, nor one of a question in another category now. */
@@ -209,8 +220,8 @@ export const whyOff = (left: string[], moved: boolean, changed: boolean): string
 
 /** Notes what is still off, with the text it is about, so that the next try can bring it back; nothing left ends it. */
 export const noteLeft = (tx: Db, id: string, off: OffWith | null, left: string[]): Promise<unknown> => (left.length > 0
-  ? tx`UPDATE harness.question_watch SET off_with = ${sql.json({ ...off, pool: left, partner: [] } as never)}, doubts = 0 WHERE question_id = ${id}::uuid`
-  : tx`UPDATE harness.question_watch SET off_at = NULL, off_reason = NULL, off_with = NULL, doubts = 0 WHERE question_id = ${id}::uuid`);
+  ? tx`UPDATE harness.question_watch SET off_with = ${sql.json({ ...off, pool: left.filter((x) => !off?.stopped?.includes(x)), stopped: left.filter((x) => off?.stopped?.includes(x)), partner: [] } as never)}, off_by = NULL, doubts = 0 WHERE question_id = ${id}::uuid`
+  : tx`UPDATE harness.question_watch SET off_at = NULL, off_reason = NULL, off_with = NULL, off_by = NULL, doubts = 0 WHERE question_id = ${id}::uuid`);
 
 /**
  * Puts a question's new text on its Kick Off copies and plays them again. Returns the copies that are played: a number
@@ -246,7 +257,7 @@ type Said = Array<{ checker: string; model: string | null } & Judged>;
  */
 export async function decideRepair(tx: Db, repairId: string, hash: string, said: Said, roundId: string): Promise<'back' | 'failed' | 'gone'> {
   const [r] = await tx<Array<{ question_id: string; before: Wording; after: Wording; off_with: OffWith | null; category_id: string; prompt: Text; touched: boolean; payload: { options: BankOption[] } }>>`
-    SELECT r.question_id, r.before, r.after, w.off_with, q.category_id, q.prompt, q.updated_at > w.off_at AS touched, p.payload
+    SELECT r.question_id, r.before, r.after, w.off_with, q.category_id, q.prompt, q.updated_at > w.off_at OR w.off_by IS NOT NULL AS touched, p.payload
       FROM harness.question_repairs r JOIN questions q ON q.id = r.question_id JOIN question_payloads p ON p.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id AND w.off_at IS NOT NULL
      WHERE r.id = ${repairId}::uuid AND r.state = 'proposed' AND q.status = 'archived' FOR NO KEY UPDATE OF r, q, p`;
   if (!r) return 'gone';
@@ -257,27 +268,28 @@ export async function decideRepair(tx: Db, repairId: string, hash: string, said:
     return 'failed' as const;
   };
   if (!r.off_with || r.touched || !now || contentHash(now) !== contentHash({ ...r.before, category })) return fail('Somebody changed the question meanwhile');
-  await tx`SELECT 1 FROM room_pool WHERE game = 'zone_match' AND item_id = ANY(${r.off_with.pool}::text[]) FOR UPDATE`;
+  await tx`SELECT 1 FROM room_pool WHERE game = 'zone_match' AND item_id = ANY(${waitingCopies(r.off_with)}::text[]) FOR UPDATE`;
   const [copy] = await tx<[{ touched: boolean }]>`SELECT ${copyTouched()} AS touched FROM harness.question_watch w WHERE w.question_id = ${r.question_id}::uuid`;
   if (copy.touched) return fail('Somebody changed its Kick Off copy meanwhile');
   if (contentHash({ ...r.after, category }) !== hash) return 'gone';
   if (said.length < 2 || said.some((j) => j.verdict !== 'ok')) return fail(`The checkers did not both agree with the repair. ${reasonOf(said)}`);
 
   const options = r.payload.options.map((o, i) => ({ ...o, text: r.after.options[i]!, is_correct: i === r.after.correctIndex }));
+  await ownCopies(tx);
   await tx`SELECT set_config('quizball.content_actor', 'Question Checker', true), set_config('quizball.content_reason', 'Repaired, and both checkers agree', true)`;
   await tx`UPDATE questions SET prompt = ${sql.json(r.after.prompt)}, explanation = NULL, status = 'published', updated_at = now() WHERE id = ${r.question_id}::uuid`;
   await tx`UPDATE question_payloads SET payload = ${sql.json({ ...r.payload, options } as never)}, updated_at = now() WHERE question_id = ${r.question_id}::uuid`;
   // Kick Off's copy gets the new text too, with what both checkers said of it as one round of the daily pair (content-checks loadable).
   // (It reads as the question did when it first went off, which a person may have corrected since.)
   const moved = isMoved(r.off_with, r.category_id);
-  const back = moved ? [] : await renewCopies(tx, r.off_with.pool, r.off_with.text ?? r.before, r.after, async (itemId, hash) => {
+  const back = moved ? [] : await renewCopies(tx, waitingCopies(r.off_with), r.off_with.text ?? r.before, r.after, async (itemId, hash) => {
     for (const j of said) await tx`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how, note, source_url, checked_at, review_run)
       SELECT 'zone_match', ${itemId}, ${j.checker}, ${j.model}, ${hash}, 'ok', ${j.how}, ${j.note}, ${j.url}, cr.created_at,
              to_char(cr.created_at AT TIME ZONE 'UTC', 'YYYYMMDD"T"HH24MISS"Z"') || '-d' || replace(cr.id::text, '-', '')
         FROM harness.content_rounds cr WHERE cr.id = ${roundId}
       ON CONFLICT (game, item_id, checker) DO UPDATE SET model = EXCLUDED.model, content_hash = EXCLUDED.content_hash, verdict = 'ok', how = EXCLUDED.how, note = EXCLUDED.note, source_url = EXCLUDED.source_url, checked_at = EXCLUDED.checked_at, review_run = EXCLUDED.review_run`;
   });
-  const left = r.off_with.pool.filter((id) => !back.includes(id));
+  const left = waitingCopies(r.off_with).filter((id) => !back.includes(id));
   if (left.length > 0) await tx`INSERT INTO harness.events (type, level, message) VALUES ('content_check', 'warn', ${`Question ${r.question_id} was repaired and is back, but ${left.join(', ')} stays off in Kick Off: ${whyOff(left, moved, true)}`})`;
   for (const [partner, game] of r.off_with.partner) await tx`UPDATE partner_content_pool SET active = true WHERE question_id = ${r.question_id}::uuid AND partner_slug = ${partner} AND game_id = ${game}`;
   await tx`UPDATE harness.question_watch SET doubts = 0, asked_at = now(), seen_at = now() WHERE question_id = ${r.question_id}::uuid`;

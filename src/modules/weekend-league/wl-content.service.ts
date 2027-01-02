@@ -20,10 +20,6 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { lookup } from 'node:dns/promises';
-import http from 'node:http';
-import https from 'node:https';
-import { isIP } from 'node:net';
 import sharp from 'sharp';
 import { sql } from '../../db/index.js';
 import { config } from '../../core/config.js';
@@ -50,10 +46,11 @@ import {
   WL_CONTENT_KINDS,
   WL_KIND_TO_TYPE,
   wlShapeIssues,
+  wlWordIssues,
   type WlShapeIssue,
 } from './wl-content-normalize.js';
 import { crestUrl, findCrestClub, resolveCrests } from './wl-crest-registry.js';
-import { isForbiddenHostname, isPrivateAddress } from './wl-content-net.js';
+import { fetchImageSafely, type SafeResponse } from './wl-content-net.js';
 import {
   payloadFullyBilingual,
   WL_GAME_COUNT,
@@ -79,7 +76,6 @@ export const WL_CONTENT_CATEGORY_SLUG = 'world-cup';
 const IMAGE_PROBE_TIMEOUT_MS = 30_000;
 const IMAGE_PROBE_MAX_BYTES = 20 * 1024 * 1024;
 const IMAGE_PROBE_CONCURRENCY = 4;
-const IMAGE_PROBE_MAX_REDIRECTS = 3;
 const IMAGE_MIN_WIDTH = 300;
 /** A batch nobody is processing for this long is declared interrupted (server restart). */
 const BATCH_STALE_MS = 30 * 60 * 1000;
@@ -191,91 +187,6 @@ async function loadContentIndex(types: readonly string[], opts: { fresh?: boolea
 export interface ImageProbe { ok: boolean; url: string; width: number | null; height: number | null; bytes: number | null; content_type: string | null; reason: string | null }
 interface ProbeResult { probe: ImageProbe; buffer: Buffer | null; final_url: string | null }
 
-/** Resolve the host and refuse anything that is not a public internet address; returns the vetted addresses. */
-async function resolvePublicHost(url: URL): Promise<Array<{ address: string; family: number }>> {
-  if (!/^https?:$/.test(url.protocol)) throw new Error('only http(s) URLs');
-  const host = url.hostname.replace(/^\[|\]$/g, '');
-  if (isForbiddenHostname(host)) throw new Error('host not allowed');
-  const addresses = isIP(host)
-    ? [{ address: host, family: isIP(host) }]
-    : await lookup(host, { all: true }).then((r) => r.map((a) => ({ address: a.address, family: a.family }))).catch(() => []);
-  if (!addresses.length) throw new Error('host does not resolve');
-  if (addresses.some((a) => isPrivateAddress(a.address))) throw new Error('host not allowed');
-  return addresses;
-}
-
-interface SafeResponse { status: number; headers: Record<string, string>; body: Buffer | null; overLimit: boolean; finalUrl: string }
-
-/**
- * GET with the connection pinned to the address we validated (no second DNS
- * lookup → no rebinding), manual redirects (each hop re-validated), a hard
- * byte cap enforced while streaming, and one deadline for the whole thing.
- */
-async function fetchImageSafely(url: string, limit: number, deadlineMs: number): Promise<SafeResponse> {
-  // One wall-clock deadline for DNS + every redirect hop + body streaming. A
-  // socket idle timeout alone would let a trickling server hold the import
-  // queue forever; on expiry the live request is destroyed.
-  let active: http.ClientRequest | null = null;
-  let expired = false;
-  const deadline = new Promise<never>((_, reject) => {
-    setTimeout(() => { expired = true; active?.destroy(new Error('deadline')); reject(new Error(`timed out after ${deadlineMs / 1000}s`)); }, deadlineMs).unref();
-  });
-  const work = (async (): Promise<SafeResponse> => {
-    let current = new URL(url);
-    for (let hop = 0; hop <= IMAGE_PROBE_MAX_REDIRECTS; hop += 1) {
-      const addresses = await resolvePublicHost(current);
-      if (expired) throw new Error(`timed out after ${deadlineMs / 1000}s`);
-      const pinned = addresses[0]!;
-      const res = await new Promise<SafeResponse>((resolve, reject) => {
-        const mod = current.protocol === 'https:' ? https : http;
-        const req = mod.request(current, {
-          method: 'GET',
-          timeout: deadlineMs,
-          // Pin the socket to the vetted address; TLS SNI/verification still use the hostname.
-          lookup: ((_host: string, opts: { all?: boolean }, cb: (...args: unknown[]) => void) => {
-            // Newer Node resolves with { all: true } (happy eyeballs) — answer in whichever shape was asked for.
-            if (opts?.all) cb(null, [{ address: pinned.address, family: pinned.family }]);
-            else cb(null, pinned.address, pinned.family);
-          }) as unknown as import('node:net').LookupFunction,
-          headers: {
-            'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36 QuizballCMS/1.0',
-            accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-            referer: `${current.protocol}//${current.host}/`,
-          },
-        }, (r) => {
-          const headers: Record<string, string> = {};
-          for (const [k, v] of Object.entries(r.headers)) if (typeof v === 'string') headers[k] = v;
-          const status = r.statusCode ?? 0;
-          if (status >= 300 && status < 400) { r.resume(); resolve({ status, headers, body: null, overLimit: false, finalUrl: current.toString() }); return; }
-          const chunks: Buffer[] = []; let total = 0; let over = false;
-          r.on('data', (chunk: Buffer) => {
-            if (over) return;
-            total += chunk.length;
-            if (total > limit) { over = true; req.destroy(); resolve({ status, headers, body: null, overLimit: true, finalUrl: current.toString() }); return; }
-            chunks.push(chunk);
-          });
-          r.on('end', () => { if (!over) resolve({ status, headers, body: Buffer.concat(chunks), overLimit: false, finalUrl: current.toString() }); });
-          r.on('error', reject);
-        });
-        active = req;
-        req.on('timeout', () => { req.destroy(new Error(`timed out after ${deadlineMs / 1000}s`)); });
-        req.on('error', reject);
-        req.end();
-      });
-      active = null;
-      if (res.status >= 300 && res.status < 400) {
-        const location = res.headers['location'];
-        if (!location) throw new Error(`redirect without location (HTTP ${res.status})`);
-        current = new URL(location, current);
-        continue;
-      }
-      return res;
-    }
-    throw new Error('too many redirects');
-  })();
-  return Promise.race([work, deadline]);
-}
-
 async function probeImageFull(url: string, opts: { keepBuffer: boolean }): Promise<ProbeResult> {
   const fail = (reason: string, extra: Partial<ImageProbe> = {}): ProbeResult =>
     ({ probe: { ok: false, url, width: null, height: null, bytes: null, content_type: null, reason, ...extra }, buffer: null, final_url: null });
@@ -362,7 +273,7 @@ export async function runChecks(questions: WlContentQuestion[], opts: { probeIma
     if (!(WL_CONTENT_KINDS as readonly string[]).includes(q.type)) {
       issues.push({ code: 'type', message: `${q.type} is not a Weekend League round type`, severity: 'error' });
     }
-    issues.push(...wlShapeIssues(q.type, payload));
+    issues.push(...wlShapeIssues(q.type, payload), ...wlWordIssues({ prompt: q.prompt, explanation: q.explanation, payload }));
     if (!en(q.prompt).trim() && q.type !== 'career_path' && q.type !== 'clue_chain') {
       issues.push({ code: 'prompt', message: 'Missing question text', severity: 'error' });
     }

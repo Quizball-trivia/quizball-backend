@@ -12,13 +12,30 @@ type Db = typeof sql;
 
 type StoredPack = { kind: 'none' } | { kind: 'invalid' } | { kind: 'ok'; pack: ShowPack };
 
+/** The packs as last checked, by night: the orchestrator asks every few seconds, and checking one takes up to a second. */
+const checked = new Map<string, { hash: string; stored: StoredPack }>();
+const MAX_CHECKED = 8;
+
 async function readStoredPack(db: Db, slug: string, eventDate: string): Promise<StoredPack> {
-  const [row] = await db<{ pack: unknown }[]>`
-    SELECT pack FROM wl_show_packs WHERE slug = ${slug} AND event_date = ${eventDate}::date
+  const night = `${slug}:${eventDate}`;
+  const known = checked.get(night);
+  // The pack itself comes only when it is not the one already checked.
+  const [row] = await db<{ hash: string; pack: unknown }[]>`
+    SELECT md5(pack::text) AS hash, CASE WHEN md5(pack::text) IS DISTINCT FROM ${known?.hash ?? null}::text THEN pack END AS pack
+    FROM wl_show_packs WHERE slug = ${slug} AND event_date = ${eventDate}::date
     FOR SHARE
   `;
   if (!row) return { kind: 'none' };
-  const parsed = showPackSchema.safeParse(row.pack);
+  if (known && row.hash === known.hash) return known.stored;
+  const stored = checkPack(row.pack, slug, eventDate);
+  checked.delete(night);
+  checked.set(night, { hash: row.hash, stored });
+  if (checked.size > MAX_CHECKED) checked.delete(checked.keys().next().value!);
+  return stored;
+}
+
+function checkPack(pack: unknown, slug: string, eventDate: string): StoredPack {
+  const parsed = showPackSchema.safeParse(pack);
   if (!parsed.success || parsed.data.slug !== slug || parsed.data.eventDate !== eventDate) {
     logger.error(
       { slug, eventDate, issues: parsed.success ? ['slug/eventDate mismatch'] : redactedIssues(parsed.error.issues) },

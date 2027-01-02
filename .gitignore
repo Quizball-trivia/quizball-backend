@@ -31,18 +31,28 @@ scripts/*
 !scripts/daily-player/
 !scripts/generate-image-question-preview.ts
 !scripts/season-awards.ts
+!scripts/card-words-load.ts
 # Season 3 cutover operator scripts (docs/season3/SEASON3-DEPLOYMENT-PLAYBOOK.md).
 !scripts/season-reset.ts
 !scripts/rank-season.ts
 !scripts/badges/
 # Kick Off: loads the checkers' records before the pool seed (room-seed-pool.ts leaves unchecked questions off).
 !scripts/content-checks-load.ts
+!scripts/local-desk-load.ts
+!scripts/local-desk-load.lib.ts
+!scripts/local-topics-load.ts
+!scripts/local-topics-load.lib.ts
+!scripts/local-desk-editor.ts
+!scripts/desk-questions-import.ts
+!scripts/desk-questions-import.lib.ts
 # Kick Off release smoke test (docs/KICKOFF-CONTENT-RELEASE.md step 7).
 !scripts/zone-match-deal-check.ts
 # Languages missing in stored days of the daily games: texts come from HQ's jobs, never from this file.
 !scripts/day-languages.ts
 !scripts/kickoff-out-of-practice.ts
 !scripts/kickoff-local-categories.ts
+# Loads the public practice rounds from a private file: the command only, never the file.
+!scripts/practice-sets-seed.ts
 scripts/badges/*
 !scripts/badges/snapshot-legacy.ts
 !scripts/moderate-nicknames.ts
@@ -72,6 +82,7 @@ scripts/badges/*
 !scripts/auction-beta-announcement-blast.ts
 # Migration runner — must ship in the deploy image (Railway preDeployCommand).
 !scripts/run-migrations.mjs
+!scripts/run-hq-db-suites.mjs
 !scripts/sky-shot-seed-days.ts
 !scripts/sky-shot-import-questions.ts
 !scripts/sky-shot-builder-inventory.ts

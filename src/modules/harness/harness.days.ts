@@ -1,13 +1,17 @@
 import { ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
+import { BROKEN_NOTE } from '../questions/broken-words.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { addDays, dayNumber } from '../pistas/pistas.days.js';
-import { normalizeAnswer, samePlayer } from '../pistas/pistas.normalize.js';
+import { normalizeAnswer, playersKnown } from '../pistas/pistas.normalize.js';
 import { parseDayFile, seedDaysWithin, toDayRow } from '../pistas/pistas.seed.js';
 import type { Clue, LocalizedText, PistasDifficulty } from '../pistas/pistas.types.js';
-import { ultimoDay, ultimoTaken, ULTIMO_PER_DAY, type ListRow } from './harness.days.ultimo.js';
+import { brokenNote, brokenTexts } from '../questions/broken-words.js';
+import { ultimoCategory, ultimoDay, ultimoTaken, ULTIMO_PER_DAY, type ListRow } from './harness.days.ultimo.js';
 import {
   capToRoom, daysNeed, goalLine, minutoBlock, minutoBlockState, minutoDay, planMinutoDay, minutoInventory, minuteText, MINUTO_PER_DAY, planCandidates, possibleDays, RELEASED, usableGoals, type Difficulty, type GoalRow,
+  heldForWord,
+  withoutHeld,
 } from './harness.days.minuto.js';
 import { allText, chipKey, chipTexts, sendBack, type ChipTexts, type DayLocale } from './harness.days.languages.js';
 import { forPlayersIn } from './harness.wishes.days.js';
@@ -137,6 +141,9 @@ export function storedRound(checked: CheckedRound, localized: LocalizedRound, ch
   const third = foot ?? decade ?? ((checked.foot === 'left' || checked.foot === 'right') ? chip('foot', checked.foot) : null);
   if (!third) return fail('no wording for the foot or the decade');
   const profile = third.kind === 'foot' ? [third, confed, position] : [confed, position, third];
+  // The chips come from older days: they are read with the rest.
+  const broken = brokenTexts({ display, facts, profile })[0];
+  if (broken) return fail(`${broken.path} is ${brokenNote(broken.words)}`);
   const accepted = [...new Set([...checked.accepted, ...(Array.isArray(localized.accepted) ? localized.accepted : []), ...Object.values(display)].map((a) => (typeof a === 'string' ? a.trim() : '')).filter((a) => normalizeAnswer(a).length > 0))];
   return {
     ok: true as const,
@@ -188,7 +195,7 @@ async function storing(game: DayGame, db: Db = sql, held = false): Promise<boole
 type Answer = { display: string[]; accepted: string[] };
 
 /** Every footballer a daily answer may not be: the ones in stored days, and the ones in the duel pool. */
-async function takenPlayers(db: Db): Promise<Answer[]> {
+export async function takenPlayers(db: Db): Promise<Answer[]> {
   const stored = await db<Array<{ answer: { display?: Record<string, string>; accepted?: string[] } }>>`
     SELECT r->'answer' AS answer FROM public.pistas_days d, jsonb_array_elements(d.rounds) AS r`;
   const [pool] = await db<Array<{ present: boolean }>>`SELECT to_regclass('public.duel_pool') IS NOT NULL AS present`;
@@ -201,7 +208,7 @@ async function takenPlayers(db: Db): Promise<Answer[]> {
 const lastStoredDay = async (db: Db) => (await db<Array<{ day: string | null }>>`SELECT max(day)::text AS day FROM public.pistas_days`)[0]?.day ?? null;
 
 async function daysLeft(game: DayGame, db: Db = sql): Promise<number> {
-  const row = (await dailyRunway(new Date(), db)).find((r) => r.key === DAY_GAMES[game].runwayKey);
+  const row = (await dailyRunway(new Date(), db, { library: false })).find((r) => r.key === DAY_GAMES[game].runwayKey);
   return row?.daysLeft ?? 0;
 }
 
@@ -252,7 +259,9 @@ async function assemble(game: DayGame): Promise<string[]> {
         SELECT id, number, game, status, difficulty, subject, checked, localized, note, used_on, created_at, updated_at
           FROM harness.day_rounds WHERE game = ${game} AND status = 'ready' ORDER BY updated_at, number FOR UPDATE`;
       const drop = async (row: { id: string }, why: string) => {
-        await tx`UPDATE harness.day_rounds SET status = 'dropped', note = ${why.slice(0, 1000)}, updated_at = now() WHERE id = ${row.id}`;
+        // A word that looks broken can be a false stop: the round stays, with the reason, until the word is allowed (words.allowed) or corrected.
+        if (why.includes(BROKEN_NOTE)) await tx`UPDATE harness.day_rounds SET note = ${why.slice(0, 1000)} WHERE id = ${row.id} AND note IS DISTINCT FROM ${why.slice(0, 1000)}`;
+        else await tx`UPDATE harness.day_rounds SET status = 'dropped', note = ${why.slice(0, 1000)}, updated_at = now() WHERE id = ${row.id}`;
       };
       // Minuto: a round is one goal, stored through Minuto's own seed.
       if (game === 'minuto') {
@@ -294,10 +303,9 @@ async function assemble(game: DayGame): Promise<string[]> {
       if (!last) return null;
       const next = addDays(last, 1);
       const chips = await chipTexts(tx);
-      const taken = await takenPlayers(tx);
+      const taken = playersKnown(await takenPlayers(tx));
       // Each ready round as the game would store it; one that cannot be stored is dropped here, with the reason.
       const usable = new Map<PistasDifficulty, Array<{ row: RoundRow; round: Extract<ReturnType<typeof storedRound>, { ok: true }> }>>(DIFFICULTIES.map((d) => [d, []]));
-      const chosen: Answer[] = [];
       for (const row of ready) {
         if (!row.checked || !row.localized) {
           await drop(row, 'ready without its clues');
@@ -316,11 +324,11 @@ async function assemble(game: DayGame): Promise<string[]> {
           continue;
         }
         const answer = { display: Object.values(made.round.answer.display) as string[], accepted: made.round.answer.accepted };
-        if ([...taken, ...chosen].some((other) => samePlayer(answer, other))) {
+        if (taken.has(answer)) {
           await drop(row, 'this footballer already has a round');
           continue;
         }
-        chosen.push(answer);
+        taken.add(answer);
         usable.get(row.difficulty)!.push({ row, round: made });
       }
       // The game's own checks decide. A round they refuse is dropped and the next one of its difficulty takes its place.
@@ -417,18 +425,36 @@ export function minutoOrder(
   return { easy: first.easy + rest.easy, medium: first.medium + rest.medium, hard: first.hard + rest.hard };
 }
 
+/** Orders for a stored day that has to change a footballer, in any seven days, when hurt.pistas_orders does not say otherwise. Rounds that fail or are dropped count like the others: this is what bounds the AI calls. */
+const REPLACING_A_WEEK = 3;
+
+/** The finished rounds of Who Am I? and Último that no day can take now, because of a word. */
+async function heldRounds(game: Exclude<DayGame, 'minuto'>): Promise<Record<PistasDifficulty, number>> {
+  const held = { easy: 0, medium: 0, hard: 0 };
+  const rows = await sql<Array<Pick<RoundRow, 'number' | 'difficulty' | 'note' | 'checked' | 'localized'>>>`
+    SELECT number, difficulty, note, checked, localized FROM harness.day_rounds WHERE game = ${game} AND status = 'ready' AND note LIKE ${`%${BROKEN_NOTE}%`}`;
+  const chips = rows.length && game === 'pistas' ? await chipTexts(sql) : new Map();
+  for (const r of rows) if (heldForWord(r.note, () => (game === 'pistas' ? storedRound(r.checked!, r.localized!, chips, r.difficulty) : ultimoCategory(r.number, r.difficulty, r.checked as never, r.localized as never)))) held[r.difficulty]++;
+  return held;
+}
+
 /** Orders more rounds when days are missing and too few rounds are on their way. Returns how many were asked for. */
 async function order(game: DayGame, by: string): Promise<number> {
   const ahead = await policyNumber(`days.${game}.ahead`, DAYS_AHEAD);
   const maxOpen = await policyNumber(`days.${game}.max_open_rounds`, DAY_GAMES[game].maxOpen);
   const short = Math.max(0, ahead - (await daysLeft(game)));
-  let missing = short;
+  // A stored day with an old mistake waits for another footballer (harness.days.clues.ts): then one day's worth is kept coming.
+  const waits = game === 'pistas' && short === 0 && (await storing(game)) && (await sql`SELECT 1 FROM harness.hurt_days WHERE game = 'pistas' AND state = 'asked' LIMIT 1`).length > 0;
+  let missing = waits ? 1 : short;
   // Minuto: only the days its candidates can still make are ordered for, counting medium goals that take easy places
   // once easy runs out (the last easy candidates are still ordered first).
   let left: Record<PistasDifficulty, number> | null = null;
+  // Finished and held for a word, so no day can take them: as if they were not there, others are asked for.
+  const held = game === 'minuto' ? { easy: 0, medium: 0, hard: 0 } : await heldRounds(game);
   if (game === 'minuto') {
     const inv = await minutoInventory(sql);
     left = inv.left;
+    Object.assign(held, inv.held);
     missing = Math.min(missing, possibleDays(inv.open, left, MINUTO_PER_DAY, true));
   }
   if (missing === 0) return 0;
@@ -441,8 +467,11 @@ async function order(game: DayGame, by: string): Promise<number> {
     if (!agent || agent.status !== 'active') return 0;
     const counts = await tx<Array<{ difficulty: PistasDifficulty; n: number }>>`
       SELECT difficulty, count(*)::int AS n FROM harness.day_rounds WHERE game = ${game} AND status IN ('planned', 'written', 'checked', 'localized', 'ready') GROUP BY 1`;
-    const open = { easy: 0, medium: 0, hard: 0 };
-    for (const c of counts) open[c.difficulty] = c.n;
+    const coming = { easy: 0, medium: 0, hard: 0 };
+    for (const c of counts) coming[c.difficulty] = c.n;
+    const open = withoutHeld(coming, held, DAY_GAMES[game].perDay);
+    const kept = held.easy + held.medium + held.hard;
+    if (kept > 0) await onceADay(tx, 'warn', `${DAY_GAMES[game].label}: ${kept} finished ${DAY_GAMES[game].unit}${kept === 1 ? ' waits' : 's wait'} for a word to be allowed or corrected, so no day can take ${kept === 1 ? 'it' : 'them'}`);
     // Minuto: the next day first, then the rest of the runway, all within the room left under the open-round limit as
     // it is now (read again under the order lock and held: a lowered limit applies to this order too).
     if (game === 'minuto') {
@@ -454,10 +483,18 @@ async function order(game: DayGame, by: string): Promise<number> {
     const want = roundsToOrder(missing, open, maxOpen, DAY_GAMES[game].perDay);
     const total = want.easy + want.medium + want.hard;
     if (total <= 0) return 0;
+    if (waits) {
+      const most = await policyNumber('hurt.pistas_orders', REPLACING_A_WEEK, tx, true);
+      const [had] = await tx<[{ n: number }]>`SELECT count(*)::int AS n FROM harness.jobs WHERE kind = 'round_plan' AND input->>'game' = ${game} AND input->'replaces' = 'true'::jsonb AND created_at > now() - interval '7 days'`;
+      if (had.n >= most) {
+        await onceADay(tx, 'warn', `${DAY_GAMES[game].label}: a stored day has to change a footballer and none is ready, but no more are asked for: ${had.n} of ${most} such orders in the last 7 days`);
+        return 0;
+      }
+    }
     await tx`
       INSERT INTO harness.jobs (kind, agent_slug, priority, input)
-      VALUES ('round_plan', ${WRITER}, 3, ${sql.json({ game, want, taken: await takenNames(tx, game), today: new Date().toISOString().slice(0, 10) } as never)})`;
-    await event(tx, 'info', `${DAY_GAMES[game].label}: ${missing} day${missing === 1 ? '' : 's'} short of ${ahead} ahead, asked for ${total} ${DAY_GAMES[game].unit}${total === 1 ? '' : 's'} (${want.easy} easy, ${want.medium} medium, ${want.hard} hard), by ${by}`);
+      VALUES ('round_plan', ${WRITER}, 3, ${sql.json({ game, want, taken: await takenNames(tx, game), today: new Date().toISOString().slice(0, 10), ...(waits && { replaces: true }) } as never)})`;
+    await event(tx, 'info', `${DAY_GAMES[game].label}: ${waits ? 'a stored day has to change a footballer' : `${missing} day${missing === 1 ? '' : 's'} short of ${ahead} ahead`}, asked for ${total} ${DAY_GAMES[game].unit}${total === 1 ? '' : 's'} (${want.easy} easy, ${want.medium} medium, ${want.hard} hard), by ${by}`);
     return total;
   });
 }

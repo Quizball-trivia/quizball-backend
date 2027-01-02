@@ -32,7 +32,7 @@ import { squadSpinRepo } from '../squad-spin/squad-spin.repo.js';
 import { resolveSquadSpinAnswer } from '../squad-spin/squad-spin.resolver.js';
 import { tenableListSchema, type TenableList } from '../tenable/tenable.content.js';
 import { tenableDirectories } from '../tenable/tenable.directories.js';
-import { judge as judgeTenable } from '../tenable/tenable.identify.js';
+import { judge as judgeTenable, prepareBoard } from '../tenable/tenable.identify.js';
 import { tenableDailyContent } from '../tenable-daily/tenable-daily.service.js';
 import { matchOpenAnswer, ultimoCategorySchema } from '../ultimo/ultimo.match.js';
 import { matchesAccepted } from '../weekend-league/wl-live-engine.js';
@@ -159,10 +159,11 @@ const darts = stored<D501Category, { day: string; category: D501Category }>({
     return {
       kind: 'many', total: category.entries.length, answers: best.slice(0, 200).map((e) => `${nameOf(e.eid) ?? e.eid} (${e.value})`),
       ask: [category.title.en, category.note?.en, `The number is in ${UNIT[category.unit] ?? category.unit}, counted up to ${category.asOf}. A right answer is a footballer whose number is 1 or more.`].filter(Boolean).join('\n'),
-      judge(typed) {
+      async judge(typed) {
         const said = readDart(board, new Set(), D501.start, typed, null);
         if (!said.free) return plain(said.value !== null, nameOf(said.eid), said.value === null ? 'The game says he has no number here, so the dart is lost.' : `Worth ${said.value}.`);
         if (said.verdict === 'uncovered') return { verdict: 'no_data', means: nameOf(said.eid), note: 'We have no complete numbers for him, so the game says it has no data. No dart is lost.' };
+        await prepareBoard(directory, board.entries, () => [...board.entries.keys()]);
         const alone = readDart({ ...board, solo: true }, new Set(), D501.start, typed, null);
         if (!alone.free) return plain(false, nameOf(alone.eid), `Only the daily game reads this as him (worth ${alone.value}). A room does not know it; no dart is lost.`);
         return said.verdict === 'ambiguous' ? { verdict: 'unclear', means: null, note: 'Several footballers have this name. The game asks for the full name.' } : plain(false, null, 'The game does not know this name. No dart is lost.');

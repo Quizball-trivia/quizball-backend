@@ -1,16 +1,17 @@
 import { z } from 'zod';
+import { inSlices } from '../../../../core/index-build.js';
 import type { RoomEngineStanding, RoomSeatChange, RoomSeatStatus } from '../../room.engine.js';
 import type { SeatItemAnswer } from '../../room.item-crowd.js';
 import type { RoomLocale } from '../../room.types.js';
 import { CARDS, type CardId } from './engine/zoneMatch.cards.js';
 import {
-  BOTH_IN_HOLD_MS, CATEGORY_COUNT, DRAFT_BAN_MS, DRAFT_BANS, DRAFT_LEAD_MS, IDLE, MCQ_MS, NUMERIC_MS, questionMs, reducer, type Action, type Category, type Content, type MatchState, type NumericItem,
+  BOTH_IN_HOLD_MS, CATEGORY_COUNT, DRAFT_BAN_MS, DRAFT_BANS, DRAFT_LEAD_MS, IDLE, MCQ_MS, questionMs, reducer, skippable, type Action, type Category, type Content, type MatchState, type NumericItem,
 } from './engine/zoneMatch.machine.js';
 import { RULES, setRules } from './engine/zoneMatch.playtest.js';
 import { MATCH_ROUNDS } from './engine/zoneMatch.rules.js';
 import { withRandom } from './engine/zoneMatch.random.js';
 import { shootoutGoals } from './engine/zoneMatch.shootout.js';
-import { seatView } from './engine/zoneMatch.view.js';
+import { answerResult, seatView, type AnswerResult } from './engine/zoneMatch.view.js';
 import { answerCheck, type AnswerCheck } from './zone-match.answer-check.js';
 
 /**
@@ -121,10 +122,12 @@ const seatLoadoutSchema = z.object({
   helplines: z.array(z.string().max(16)).max(3).optional(),
   celebration: cosmeticId,
   tifo: cosmeticId,
+  /** What it plays at the other moments of a match (a penalty saved, the match won), when it owns something for them. */
+  moments: z.object({ kickoffSave: z.array(cosmeticId).min(1).max(64), kickoffWon: z.array(cosmeticId).min(1).max(64) }).partial().strict().optional(),
 }).strict();
-export type ZoneSeatLoadout = { celebration: string; tifo: string };
+export type ZoneSeatLoadout = { celebration: string; tifo: string; moments?: { kickoffSave?: string[]; kickoffWon?: string[] } };
 
-export const zoneMatchPackSchema = z.object({
+const packObject = z.object({
   seed: z.number().int().min(0).max(0xffffffff),
   /** Season 3 items (engine v7): seat 0's and seat 1's celebration and tifo. */
   loadouts: z.tuple([seatLoadoutSchema, seatLoadoutSchema]).optional(),
@@ -138,11 +141,39 @@ export const zoneMatchPackSchema = z.object({
     counters: z.boolean(), downsides: z.boolean(), attackerWinsTies: z.boolean(), energy: z.boolean(), hiddenLoadouts: z.boolean(),
     bicycle: z.enum(['comeback', 'faster']),
   }).strict(),
-}).strict().refine(
-  (pack) => !pack.draft || pack.draft.pool.every((id) => pack.categories.some((c) => c.id === id)),
-  'a draft category is missing from the pack',
-);
+}).strict();
+const draftInPack = (pack: { draft?: { pool: string[] }; categories: Array<{ id: string }> }): boolean =>
+  !pack.draft || pack.draft.pool.every((id) => pack.categories.some((c) => c.id === id));
+const DRAFT_MISSING = 'a draft category is missing from the pack';
+export const zoneMatchPackSchema = packObject.refine(draftInPack, DRAFT_MISSING);
 export type ZoneMatchContent = z.infer<typeof zoneMatchPackSchema>;
+
+/** The pack around its questions, which `parsePackInSlices` has checked one by one. */
+const packAroundQuestions = packObject.extend({
+  mcqs: z.array(z.custom<z.infer<typeof mcqSchema>>()).min(20),
+  numerics: z.array(z.custom<z.infer<typeof numericSchema>>()).min(5),
+}).refine(draftInPack, DRAFT_MISSING);
+
+/**
+ * What `zoneMatchPackSchema` makes of a pack; null when it refuses it. A pack is about 200 questions in twelve languages:
+ * checked at once they hold every player on the server up for half a second.
+ */
+export async function parsePackInSlices(raw: unknown): Promise<ZoneMatchContent | null> {
+  const pack = raw as { mcqs?: unknown; numerics?: unknown } | null;
+  if (typeof pack !== 'object' || pack === null || !Array.isArray(pack.mcqs) || !Array.isArray(pack.numerics)) return null;
+  const mcqs: unknown[] = [], numerics: unknown[] = [];
+  let refused = false;
+  const check = (schema: z.ZodTypeAny, into: unknown[]) => (item: unknown) => {
+    const parsed = refused ? null : schema.safeParse(item);
+    if (parsed?.success) into.push(parsed.data);
+    else refused = true;
+  };
+  await inSlices(pack.mcqs, check(mcqSchema, mcqs));
+  await inSlices(pack.numerics, check(numericSchema, numerics));
+  if (refused) return null;
+  const whole = packAroundQuestions.safeParse({ ...pack, mcqs, numerics });
+  return whole.success ? whole.data : null;
+}
 
 /** Every command names the moment it was sent for (a late or repeated one never lands on the next). */
 export const zoneMatchCommandSchema = z.discriminatedUnion('type', [
@@ -158,6 +189,8 @@ export const zoneMatchCommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('home'), duel: z.number().int().min(0).max(200), categoryId: z.string().min(1).max(64) }).strict(),
   z.object({ type: z.literal('answer'), key: z.number().int().min(0), index: z.number().int().min(0).max(3) }).strict(),
   z.object({ type: z.literal('guess'), key: z.number().int().min(0), value: z.number().finite().min(-1e9).max(1e9) }).strict(),
+  /** Seen enough of what is being shown (`seq`: the state it was): it moves on once both players say so. */
+  z.object({ type: z.literal('skip'), seq: z.number().int().min(0) }).strict(),
 ]);
 export type ZoneMatchCommand = z.infer<typeof zoneMatchCommandSchema>;
 
@@ -276,7 +309,7 @@ function tallied(s: ZoneMatchState, before: MatchState, after: MatchState): Zone
  * would have counted it (on the open question only locked answers; at its reveal a spent Second Ball miss is wrong).
  * Runs once: the match is over afterwards, and an ended match takes no more steps.
  */
-function settleOpenQuestion(s: ZoneMatchState): ZoneMatchState {
+export function settleOpenQuestion(s: ZoneMatchState): ZoneMatchState {
   const m = s.match;
   const mcq = m.mcq;
   if (!mcq || (m.battleStep !== 'mcq' && m.battleStep !== 'mcqReveal')) return s;
@@ -469,7 +502,7 @@ export function afterOutage(s: ZoneMatchState, nowMs: number): ZoneMatchState {
   const lost = openMcq
     ? nowMs - (openMcq.deadline - (swapped ? MCQ_MS : questionMs(openMcq)))
     : openNumeric
-      ? nowMs - (openNumeric.deadline - NUMERIC_MS)
+      ? nowMs - openNumeric.startedAt
       : openDraft !== null
         ? nowMs + DRAFT_LEAD_MS + DRAFT_BAN_MS - openDraft
         : Math.max(0, nowMs - s.deadline) + OUTAGE_MS;
@@ -538,6 +571,11 @@ export function seatsChanged(s: ZoneMatchState, changes: readonly RoomSeatChange
 export function judgedByArrival(s: ZoneMatchState, cmd: ZoneMatchCommand, arrivedMs: number): boolean {
   const question = cmd.type === 'answer' ? s.match.mcq : cmd.type === 'guess' ? s.match.numeric : null;
   return !!question && arrivedMs >= question.startedAt;
+}
+
+/** The answer `seat` just gave, as the rival's screen may hear it ahead of the state. */
+export function toldOf(s: ZoneMatchState, seat: number, cmd: ZoneMatchCommand): AnswerResult | null {
+  return cmd.type === 'answer' && s.match.mcq?.key === cmd.key ? answerResult(s.match, sideOf(seat)) : null;
 }
 
 export function openToAnswers({ match: m }: ZoneMatchState): boolean {
@@ -611,12 +649,17 @@ export function applyCommand(
       if (arrivedMs > m.numeric.deadline) return { state: s, error: 'rejected' };
       action = { type: 'GUESS', side, value: cmd.value, now: nowMs, at: arrivedMs };
       break;
+    case 'skip':
+      // Too late is no mistake: the match has moved on, which is what was asked for.
+      if (cmd.seq !== m.seq || !skippable(m)) return { state: s };
+      action = { type: 'SKIP', side, seq: cmd.seq, content: engineContent(content), now: nowMs };
+      break;
   }
   // Stored matches can still carry old hands. Only the original loadout mode plays cards.
   if (rules !== 'loadout' && (cmd.type === 'live' || cmd.type === 'reaction' || (cmd.type === 'card' && cmd.card !== null))) return { state: s, error: 'rejected' };
   const stepped = step(s, content, action);
-  // The engine leaves a move it doesn't accept untouched.
-  if (stepped.match === m) return { state: s, error: 'rejected' };
+  // The engine leaves a move it doesn't accept untouched (a second ask to move on is simply already in).
+  if (stepped.match === m) return cmd.type === 'skip' ? { state: s } : { state: s, error: 'rejected' };
   const next = arrivedMs < nowMs ? heldForRival(stepped, nowMs) : stepped;
   return { state: finishIfOver(moved({ ...next, deadline: deadlineOf(next, nowMs) })) };
 }
@@ -673,6 +716,8 @@ export interface ZoneMatchView {
   loadoutIn: { you: boolean; them: boolean };
   match: MatchState;
   opponentAnswered: boolean;
+  /** Right or wrong and how long it took, once they have answered the open question (never which option). */
+  opponentResult: AnswerResult | null;
   opponentGuessed: boolean;
   /** The question and its options in your language (the engine works on ids). */
   question: { prompt: string; options: string[] } | null;
@@ -692,11 +737,24 @@ export interface ZoneMatchView {
    * `answerCheck`: pages from before the reading time look for that, and would judge taps the server still refuses.
    */
   tapCheck?: AnswerCheck;
+  /** What is on screen may be moved on from (`skip`), once both players ask. Absent when it may not. */
+  canSkip?: true;
+  /** The match is over: each side's best category in it (null: no right answer in any). */
+  best?: { you: ZoneBestCategory | null; them: ZoneBestCategory | null };
+}
+
+export interface ZoneBestCategory { categoryId: string; answered: number; correct: number }
+
+/** Most right answers; level on that, the one with fewer wrong. */
+export function bestCategory(s: ZoneMatchState, seat: number): ZoneBestCategory | null {
+  const rows = categoryTally(s).filter((row) => row.seat === seat && row.correct > 0);
+  rows.sort((a, b) => b.correct - a.correct || a.answered - b.answered);
+  return rows[0] ? { categoryId: rows[0].categoryId, answered: rows[0].answered, correct: rows[0].correct } : null;
 }
 
 const text = (field: Record<string, string>, locale: RoomLocale) => field[locale] ?? field.en ?? Object.values(field)[0] ?? '';
 
-const shown = (l: ZoneSeatLoadout): ZoneSeatLoadout => ({ celebration: l.celebration, tifo: l.tifo });
+const shown = (l: ZoneSeatLoadout): ZoneSeatLoadout => ({ celebration: l.celebration, tifo: l.tifo, ...(l.moments ? { moments: l.moments } : {}) });
 
 export function viewOf(s: ZoneMatchState, content: ZoneMatchContent, seat: number, locale: RoomLocale): ZoneMatchView {
   s = withoutRetiredHands(s);
@@ -731,9 +789,12 @@ export function viewOf(s: ZoneMatchState, content: ZoneMatchContent, seat: numbe
     loadoutIn: { you: !!s.loadouts[seat], them: !!s.loadouts[other(seat)] },
     match,
     opponentAnswered: seen.opponentAnswered,
+    opponentResult: seen.opponentResult,
     opponentGuessed: seen.opponentGuessed,
     question: match.mcq ? { prompt: match.mcq.question.prompt, options: match.mcq.question.options } : null,
     ...(mcq && m.mcq && s.match.battleStep === 'mcq' && m.mcq.answers.player === null ? { tapCheck: answerCheck(mcq.id, m.mcq.key, mcq.correctIndex) } : {}),
+    ...(s.phase === 'match' && skippable(s.match) ? { canSkip: true as const } : {}),
+    ...(s.phase === 'over' ? { best: { you: bestCategory(s, seat), them: bestCategory(s, other(seat)) } } : {}),
     categories: categoriesOf(content, locale),
     end: s.phase === 'over' ? { winner: winner === null ? null : winner === seat ? 'you' : 'them', reason: s.end?.reason ?? 'score' } : null,
     cancelReason: s.phase !== 'cancelled' ? null : s.end?.reason === 'idle' ? 'idle' : 'players',

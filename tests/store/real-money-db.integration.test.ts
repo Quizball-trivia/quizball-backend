@@ -70,6 +70,8 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
     config.STORE_CARD_COUNTRY_CHECK_ENABLED = true;
     config.STRIPE_SUCCESS_URL = 'http://localhost:3000/store?purchase=success';
     config.STRIPE_CANCEL_URL = 'http://localhost:3000/store?purchase=cancelled';
+    // The Fan Kit's launch price ends by the calendar: these run at its lasting one, and one test below at the other.
+    await db.sql`UPDATE store_products SET metadata = metadata - 'launch' WHERE slug = 's3_fan_kit'`;
     cashBundlesActive = await db.sql<Array<{ slug: string; is_active: boolean }>>`SELECT slug, is_active FROM store_products WHERE slug = ANY(${CASH_BUNDLES}::text[])`;
     await db.sql`UPDATE store_products SET is_active = true WHERE slug = ANY(${CASH_BUNDLES}::text[])`;
   });
@@ -202,10 +204,10 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       const us = await realMoneyService.listOffers(me.id, US);
       expect(us.tier).toBe('standard');
       const price = (list: typeof us) => Object.fromEntries(list.offers.map((o) => [o.slug, o.quote.priceCents]));
-      expect(price(us)).toEqual({ s3_starter_kit: 299, s3_coins_8500: 499, s3_coins_18000: 999, s3_coins_38000: 1999, s3_season_set: 999, s3_season_pass: 799 });
+      expect(price(us)).toEqual({ s3_toxic_cards: 599, s3_fan_kit: 499, s3_starter_kit: 299, s3_coins_8500: 499, s3_coins_18000: 999, s3_coins_38000: 1999, s3_season_set: 999, s3_season_pass: 799 });
       const ge = await realMoneyService.listOffers(me.id, GE);
       expect(ge.tier).toBe('reduced');
-      expect(price(ge)).toEqual({ s3_starter_kit: 149, s3_coins_8500: 299, s3_coins_18000: 599, s3_coins_38000: 1199, s3_season_set: 599, s3_season_pass: 449 });
+      expect(price(ge)).toEqual({ s3_toxic_cards: 349, s3_fan_kit: 299, s3_starter_kit: 149, s3_coins_8500: 299, s3_coins_18000: 599, s3_coins_38000: 1199, s3_season_set: 599, s3_season_pass: 449 });
       expect(ge.offers.every((o) => o.quote.tier === 'reduced' && o.standardPriceCents > o.quote.priceCents)).toBe(true);
       expect(price(await realMoneyService.listOffers(me.id, { country: 'GE', standard: true }))).toEqual(price(us));
       expect((await realMoneyService.listOffers(me.id, { country: null })).tier).toBe('standard');
@@ -1399,6 +1401,759 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(await claimRow(other.id)).toBeNull();
     });
   });
+  describe('Fan Kit (owner 12-25: made from the favourite club and the country, once per club)', () => {
+    const KIT = 's3_fan_kit';
+    const fan = async (club: string | null, country: string | null, startCoins = 0) => {
+      const me = await user(startCoins);
+      await db.sql`UPDATE users SET favorite_club = ${club}, country = ${country} WHERE id = ${me.id}`;
+      return me;
+    };
+    const buy = async (me: Buyer, pick?: string, pricing: { country: string | null } = US) => {
+      const { quoteHash } = pick ? (await offer(me.id, KIT, pricing)).choices!.find((c) => c.slug === pick)! : await offer(me.id, KIT, pricing);
+      const choice = pick ?? (await offer(me.id, KIT, pricing)).quote.choice ?? undefined;
+      const result = await realMoneyService.createCheckout(me, KIT, quoteHash, { ...pricing, choice });
+      return { ...result, sessionId: result.url.split('/').pop()! };
+    };
+
+    it('offers the club and country shirts with a quote per version, and grants the picked ones', async () => {
+      const me = await fan('FC Barcelona', 'GE');
+      const kit = await offer(me.id, KIT);
+      expect(kit).toMatchObject({ limit: 'club', claimed: false, fanKit: { kind: 'full', club: 'fc-barcelona', country: 'GE' } });
+      expect(kit.choices).toHaveLength(6);
+      expect(kit.quote.choice).toBe('avatar_jersey_barcelona+avatar_jersey_georgia_retro');
+      expect(kit.quote).toMatchObject({ coins: 10_000, totalCoins: 10_000, converted: [], kit: { claim: 'fan_kit_club_fc-barcelona' } });
+      expect(kit.quote.items).toHaveLength(4);
+      // The celebration and the animation don't change from one look to the next.
+      expect((await offer(me.id, KIT)).quoteHash).toBe(kit.quoteHash);
+      expect(kit.contents!.filter((line) => line.line === 'option')).toHaveLength(5);
+      expect(kit.contents!.filter((line) => line.line === 'fixed').map((line) => line.slot).sort()).toEqual(['card_animation', 'celebration']);
+
+      const pick = 'avatar_jersey_barcelona_retro+avatar_jersey_georgia_90s';
+      const { sessionId, quote } = await buy(me, pick);
+      const session = stripe.paid(sessionId);
+      await fulfil(session);
+      await fulfil(session);
+      expect(await coins(me.id)).toBe(10_000);
+      for (const item of quote.items) expect(await qty(me.id, item.slug)).toBe(1);
+      expect(await qty(me.id, 'avatar_jersey_barcelona_retro')).toBe(1);
+      expect(await qty(me.id, 'avatar_jersey_barcelona')).toBe(0);
+      expect(await claimRow(me.id, 'fan_kit_club_fc-barcelona')).toMatchObject({ status: 'granted' });
+
+      // Once per club: this one is used, another club's kit is new and has another celebration and animation.
+      const again = await offer(me.id, KIT);
+      expect(again.claimed).toBe(true);
+      await expect(realMoneyService.createCheckout(me, KIT, again.quoteHash, { ...US, choice: again.quote.choice })).rejects.toMatchObject({ statusCode: 409, code: 'already_claimed' });
+      await db.sql`UPDATE users SET favorite_club = 'Chelsea FC' WHERE id = ${me.id}`;
+      const next = await offer(me.id, KIT);
+      expect(next).toMatchObject({ claimed: false, fanKit: { club: 'chelsea' } });
+      const extras = (q: typeof quote) => q.items.filter((i) => i.from === 'extra').map((i) => i.slug);
+      expect(extras(next.quote).some((slug) => extras(quote).includes(slug))).toBe(false);
+    });
+
+    it('a shirt already owned pays nothing: the other version is shown first, and it is left out when picked', async () => {
+      const me = await fan('Liverpool FC', 'GB');
+      await grant(me.id, 'avatar_jersey_liverpool');
+      await grant(me.id, 'avatar_jersey_england_home');
+      const kit = await offer(me.id, KIT);
+      expect(kit.fanKit!.slots.map((slot) => slot.options.map((o) => o.owned))).toEqual([[true, false], [true], [false], [false], [false]]);
+      expect(kit.quote.choice).toBe('avatar_jersey_liverpool_retro');
+      expect(kit.quote.items.filter((i) => i.type === 'avatar').map((i) => i.slug)).toEqual(['avatar_jersey_liverpool_retro', 'avatar_jersey_scotland', 'avatar_jersey_wales', 'avatar_jersey_northern_ireland']);
+      const same = kit.choices!.find((c) => c.slug === 'avatar_jersey_liverpool')!;
+      expect(same.quote).toMatchObject({ converted: [], totalCoins: 10_000 });
+      const { sessionId } = await buy(me, 'avatar_jersey_liverpool');
+      await fulfil(stripe.paid(sessionId));
+      expect(await coins(me.id)).toBe(10_000);
+      expect(await qty(me.id, 'avatar_jersey_liverpool')).toBe(1);
+      expect(await qty(me.id, 'avatar_jersey_wales')).toBe(1);
+    });
+
+    it('a shirt bought with coins while the payment was open is paid back as coins', async () => {
+      const me = await fan('Celtic', 'NG');
+      const { sessionId } = await buy(me);
+      await grant(me.id, 'avatar_jersey_celtic');
+      await fulfil(stripe.paid(sessionId));
+      expect(await coins(me.id)).toBe(17_500);
+    });
+
+    // The four home nations' shirts, in every UK kit.
+    const HOME = ['avatar_jersey_england_home', 'avatar_jersey_scotland', 'avatar_jersey_wales', 'avatar_jersey_northern_ireland'];
+
+    /** Another kit's checkout with the ones before still open: the Store closes those, so they are put out of its sight meanwhile. */
+    const buyBeside = async (me: Buyer) => {
+      const open = await db.sql<Array<{ id: string }>>`UPDATE store_purchases SET status = 'failed' WHERE user_id = ${me.id} AND status = 'pending' RETURNING id`;
+      const next = await buy(me);
+      await db.sql`UPDATE store_purchases SET status = 'pending' WHERE id = ANY(${open.map((row) => row.id)}::uuid[])`;
+      return next;
+    };
+
+    it('one kit can be open at a time: another club\'s closes the one before, which can no longer be paid and frees its club', async () => {
+      const me = await fan('Celtic', 'GB');
+      const first = await buy(me);
+      await db.sql`UPDATE users SET favorite_club = 'Arsenal' WHERE id = ${me.id}`;
+      const second = await buy(me);
+      expect((await purchase(first.sessionId)).status).toBe('failed');
+      expect(await claimRow(me.id, 'fan_kit_club_celtic')).toBeNull();
+      await fulfil(stripe.paid(second.sessionId));
+      expect(await claimRow(me.id, 'fan_kit_club_arsenal')).toMatchObject({ status: 'granted' });
+      await db.sql`UPDATE users SET favorite_club = 'Celtic' WHERE id = ${me.id}`;
+      const kit = await offer(me.id, KIT);
+      expect(kit.claimed).toBe(false);
+      expect(kit.quote.items.some((item) => HOME.includes(item.slug))).toBe(false);
+    });
+
+    /** Two kits may draw the same celebration or animation: the second one's is paid as coins. */
+    const extrasPaid = async (sessionId: string) =>
+      ((await purchase(sessionId)).grant_result as { converted: { slug: string; coins: number }[] }).converted.filter((c) => !c.slug.startsWith('avatar_')).reduce((sum, c) => sum + c.coins, 0);
+
+    it('two kits paid at once never pay out the shirts they share', async () => {
+      const me = await fan(null, 'GB');
+      const nations = await buy(me);
+      await db.sql`UPDATE users SET favorite_club = 'Celtic' WHERE id = ${me.id}`;
+      const club = await buyBeside(me);
+      await fulfil(stripe.paid(nations.sessionId));
+      await fulfil(stripe.paid(club.sessionId));
+      expect(await coins(me.id)).toBe(20_000 + (await extrasPaid(club.sessionId)));
+      expect(await qty(me.id, 'avatar_jersey_celtic')).toBe(1);
+      expect((await purchase(club.sessionId)).grant_result).toMatchObject({ skipped: expect.arrayContaining(['avatar_jersey_wales']) });
+    });
+
+    /** A UK player's two kits, open at once: the country's alone and Celtic's, both holding the four home nations' shirts. */
+    const twoKits = async (startCoins = 0) => {
+      const me = await fan(null, 'GB', startCoins);
+      const nations = await buy(me);
+      await db.sql`UPDATE users SET favorite_club = 'Celtic' WHERE id = ${me.id}`;
+      return { me, nations, club: await buyBeside(me) };
+    };
+    const refund = async (session: ReturnType<typeof stripe.paid>) => {
+      const pi = session.payment_intent as string;
+      stripe.refund(pi);
+      await realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.refunded' }, pi);
+    };
+
+    it('shirts bought with coins while two kits were open are paid back once', async () => {
+      const { me, nations, club } = await twoKits();
+      for (const slug of HOME) await grant(me.id, slug);
+      const [first, second] = [stripe.paid(nations.sessionId), stripe.paid(club.sessionId)];
+      await fulfil(first);
+      expect(await coins(me.id)).toBe(40_000);
+      await fulfil(second);
+      expect(await coins(me.id)).toBe(50_000 + (await extrasPaid(club.sessionId)));
+      // Theirs from the start: refunding both kits leaves them.
+      await refund(first);
+      await refund(second);
+      for (const slug of HOME) expect(await qty(me.id, slug)).toBe(1);
+      expect(await coins(me.id)).toBe(0);
+    });
+
+    it.each([['the first', true], ['the second', false]])('refunding %s of two kits leaves the shirts they share; refunding both takes them', async (_name, firstPaidGoesFirst) => {
+      const { me, nations, club } = await twoKits();
+      const [first, second] = [stripe.paid(nations.sessionId), stripe.paid(club.sessionId)];
+      await fulfil(first);
+      await fulfil(second);
+      const order = firstPaidGoesFirst ? [first, second] : [second, first];
+      await refund(order[0]!);
+      for (const slug of HOME) expect(await qty(me.id, slug)).toBe(1);
+      expect(await qty(me.id, 'avatar_jersey_celtic')).toBe(firstPaidGoesFirst ? 1 : 0);
+      await refund(order[1]!);
+      for (const slug of [...HOME, 'avatar_jersey_celtic']) expect(await qty(me.id, slug)).toBe(0);
+      expect(await coins(me.id)).toBe(0);
+    });
+
+    it.each([['the first', true], ['the second', false]])('a dispute over %s of two kits won after the other was refunded gives back the shirts they share, once', async (_name, firstDisputed) => {
+      const { me, nations, club } = await twoKits();
+      const [one, two] = [stripe.paid(nations.sessionId), stripe.paid(club.sessionId)];
+      await fulfil(one);
+      await fulfil(two);
+      const [disputed, refunded] = firstDisputed ? [one, two] : [two, one];
+      const dispute = stripe.dispute(disputed.payment_intent as string, 'lost');
+      const closed = () => realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.dispute.closed' }, disputed.payment_intent as string);
+      await closed();
+      await refund(refunded);
+      for (const slug of HOME) expect(await qty(me.id, slug)).toBe(0);
+      dispute.status = 'won';
+      await closed();
+      for (const slug of HOME) expect(await qty(me.id, slug)).toBe(1);
+      expect(await coins(me.id)).toBe(10_000 + (firstDisputed ? 0 : await extrasPaid(club.sessionId)));
+    });
+
+    const disputeOf = (session: ReturnType<typeof stripe.paid>) => {
+      const pi = session.payment_intent as string;
+      const dispute = stripe.dispute(pi, 'lost');
+      const settle = async (status: 'lost' | 'won') => {
+        dispute.status = status;
+        await realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.dispute.closed' }, pi);
+      };
+      return settle;
+    };
+
+    /** As the Store sells one: only to who does not have it, and with its receipt. */
+    const buyWithCoins = async (me: Buyer, slug: string) => {
+      await db.sql`UPDATE users SET coins = coins - 10000 WHERE id = ${me.id}`;
+      await grant(me.id, slug);
+      await db.sql`INSERT INTO store_purchases (user_id, product_id, status, amount_cents, currency, fulfilled_at) SELECT ${me.id}, id, 'completed', 10000, 'coins', now() FROM store_products WHERE slug = ${slug}`;
+    };
+
+    it('whatever is paid, bought, disputed and refunded in whatever order: in the end the bought shirts are there, the kits are not, and the coins add up', async () => {
+      const CLUBS = [null, 'Celtic', 'Arsenal'];
+      for (let round = 0; round < Number(process.env.KIT_ROUNDS ?? 25); round += 1) {
+        let seed = 7919 * (round + 1);
+        const dice = (sides: number) => { seed = (seed * 48_271) % 2_147_483_647; return seed % sides; };
+        const START = 1_000_000;
+        const me = await fan(null, 'GB', START);
+        const kits: { session: ReturnType<typeof stripe.paid>; paid: boolean; lost: boolean; dispute: ((status: 'lost' | 'won') => Promise<void>) | null }[] = [];
+        for (const club of CLUBS) {
+          await db.sql`UPDATE users SET favorite_club = ${club} WHERE id = ${me.id}`;
+          kits.push({ session: stripe.paid((await buyBeside(me)).sessionId), paid: false, lost: false, dispute: null });
+        }
+        const mine = new Set<string>();
+        const log: string[] = [];
+        for (let step = 0; step < 14; step += 1) {
+          const at = dice(3);
+          const kit = kits[at]!;
+          const slug = HOME[dice(HOME.length)]!;
+          switch (dice(3)) {
+            case 0:
+              if (mine.has(slug) || (await qty(me.id, slug)) > 0) break;
+              log.push(`buy ${slug}`);
+              await buyWithCoins(me, slug);
+              mine.add(slug);
+              break;
+            case 1:
+              if (kit.paid) break;
+              log.push(`pay ${at}`);
+              await fulfil(kit.session);
+              kit.paid = true;
+              break;
+            default:
+              if (!kit.paid) break;
+              kit.dispute ??= disputeOf(kit.session);
+              kit.lost = !kit.lost;
+              log.push(`${kit.lost ? 'lose' : 'win back'} ${at}`);
+              await kit.dispute(kit.lost ? 'lost' : 'won');
+          }
+          for (const own of mine) expect(await qty(me.id, own), `${own} after ${log.join(', ')}`).toBe(1);
+          if (kits.some((entry) => entry.paid && !entry.lost)) for (const home of HOME) expect(await qty(me.id, home), `${home} after ${log.join(', ')}`).toBe(1);
+        }
+        for (const kit of kits) {
+          if (!kit.paid || kit.lost) continue;
+          kit.dispute ??= disputeOf(kit.session);
+          await kit.dispute('lost');
+        }
+        for (const home of HOME) expect(await qty(me.id, home), `${home} at the end of ${log.join(', ')}`).toBe(mine.has(home) ? 1 : 0);
+        expect(await coins(me.id), `coins at the end of ${log.join(', ')}`).toBe(START - 10_000 * mine.size);
+      }
+    }, 240_000);
+
+    it('two kits that drew the same celebration pay for it once, whether or not the first was disputed in between', async () => {
+      const paidOut = async (disputed: boolean) => {
+        const me = await fan(null, 'GB', 100_000);
+        await db.sql`INSERT INTO user_inventory (user_id, product_id, quantity) SELECT ${me.id}, id, 1 FROM store_products
+          WHERE type = 'cosmetic' AND is_active AND metadata->>'slot' IN ('celebration', 'card_animation') AND slug NOT IN ('zm_cel_aeroplane', 'card_anim_flex')`;
+        const a = await buy(me);
+        await db.sql`UPDATE users SET favorite_club = 'Celtic' WHERE id = ${me.id}`;
+        const b = await buyBeside(me);
+        const [first, second] = [stripe.paid(a.sessionId), stripe.paid(b.sessionId)];
+        await fulfil(first);
+        const dispute = disputeOf(first);
+        if (disputed) await dispute('lost');
+        await fulfil(second);
+        if (disputed) await dispute('won');
+        expect(await qty(me.id, 'zm_cel_aeroplane')).toBe(1);
+        return coins(me.id);
+      };
+      const plain = await paidOut(false);
+      expect(plain).toBeGreaterThan(120_000);
+      expect(await paidOut(true)).toBe(plain);
+    });
+
+    it('a bundle bought with coins keeps only what it gave: a celebration the kit had given goes with the kit', async () => {
+      const me = await fan('Celtic', 'NG', 100_000);
+      const { sessionId, quote } = await buy(me);
+      const session = stripe.paid(sessionId);
+      await fulfil(session);
+      const drawn = quote.items.find((item) => item.slug.startsWith('zm_cel_'))!.slug;
+      const other = drawn === 'zm_cel_heart' ? 'zm_cel_shaka' : 'zm_cel_heart';
+      await grant(me.id, other);
+      const [bundle] = await db.sql<Array<{ id: string }>>`INSERT INTO store_purchases (user_id, product_id, status, amount_cents, currency, fulfilled_at)
+        SELECT ${me.id}, id, 'completed', 2250, 'coins', now() FROM store_products WHERE slug = 'zm_bundle_party_moves' RETURNING id`;
+      await db.sql`INSERT INTO store_transaction_logs (event_type, outcome, purchase_id, user_id, inventory_delta) VALUES ('fulfillment_succeeded', 'success', ${bundle!.id}, ${me.id}, ${db.sql.json({ [other]: 1 })})`;
+      await refund(session);
+      expect(await qty(me.id, drawn)).toBe(0);
+      expect(await qty(me.id, other)).toBe(1);
+    });
+
+    it('shirts bought with coins between two kits are paid out once, also when a dispute over the first is won later', async () => {
+      const { me, nations, club } = await twoKits(100_000);
+      const [first, second] = [stripe.paid(nations.sessionId), stripe.paid(club.sessionId)];
+      await fulfil(first);
+      const dispute = disputeOf(first);
+      await dispute('lost');
+      for (const slug of HOME) await buyWithCoins(me, slug);
+      await fulfil(second);
+      const before = await coins(me.id);
+      await dispute('won');
+      // (A celebration or animation both had drawn came with the second meanwhile: the first one's is paid.)
+      const twice = nations.quote.items.filter((item) => item.from === 'extra' && club.quote.items.some((other) => other.slug === item.slug)).reduce((sum, item) => sum + item.value, 0);
+      expect(await coins(me.id)).toBe(before + 10_000 + twice);
+      for (const slug of HOME) expect(await qty(me.id, slug)).toBe(1);
+    });
+
+    it('shirts bought with coins after both kits were reversed stay when the one won back is refunded in the end', async () => {
+      const { me, nations, club } = await twoKits(100_000);
+      const [first, second] = [stripe.paid(nations.sessionId), stripe.paid(club.sessionId)];
+      await fulfil(first);
+      await fulfil(second);
+      const dispute = disputeOf(first);
+      await dispute('lost');
+      await refund(second);
+      for (const slug of HOME) await buyWithCoins(me, slug);
+      await dispute('won');
+      await refund(first);
+      for (const slug of HOME) expect(await qty(me.id, slug)).toBe(1);
+    });
+
+    it('a changed club refuses the old quote; a payment already open still gives the kit it was for', async () => {
+      const me = await fan('Arsenal', 'BR');
+      const old = await offer(me.id, KIT);
+      const { sessionId, quote } = await buy(me);
+      await db.sql`UPDATE users SET favorite_club = 'Celtic' WHERE id = ${me.id}`;
+      await expect(realMoneyService.createCheckout(me, KIT, old.quoteHash, { ...US, choice: old.quote.choice })).rejects.toMatchObject({ statusCode: 409, code: 'price_changed' });
+      await expect(realMoneyService.createCheckout(me, KIT, old.quoteHash, { ...US, choice: 'avatar_jersey_brazil' })).rejects.toMatchObject({ statusCode: 409, code: 'price_changed' });
+      await fulfil(stripe.paid(sessionId));
+      for (const item of quote.items) expect(await qty(me.id, item.slug)).toBe(1);
+      expect(await claimRow(me.id, 'fan_kit_club_arsenal')).toMatchObject({ status: 'granted' });
+      expect(await offer(me.id, KIT)).toMatchObject({ claimed: false });
+    });
+
+    it('a newer checkout for the same club replaces the open one, which can no longer be paid', async () => {
+      const me = await fan('Chelsea', 'TR');
+      const first = await buy(me);
+      const second = await buy(me, 'avatar_jersey_chelsea_retro+avatar_jersey_turkey_retro');
+      expect((await purchase(first.sessionId)).status).toBe('failed');
+      await fulfil(stripe.paid(second.sessionId));
+      expect(await qty(me.id, 'avatar_jersey_chelsea_retro')).toBe(1);
+      expect(await coins(me.id)).toBe(10_000);
+    });
+
+    it('works at the reduced price, and a full refund takes the shirts and coins back while the claim stays used', async () => {
+      const me = await fan('Galatasaray', 'GE');
+      const { sessionId, quote } = await buy(me, undefined, GE);
+      expect(quote).toMatchObject({ tier: 'reduced', priceCents: 299 });
+      const session = stripe.authorized(sessionId, 'GE');
+      await settle(session);
+      expect(await coins(me.id)).toBe(10_000);
+      expect(await qty(me.id, quote.items[0]!.slug)).toBe(1);
+      const pi = session.payment_intent as string;
+      stripe.refund(pi);
+      await realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.refunded' }, pi);
+      expect(await coins(me.id)).toBe(0);
+      for (const item of quote.items) expect(await qty(me.id, item.slug)).toBe(0);
+      expect(await offer(me.id, KIT, GE)).toMatchObject({ claimed: true, claimRefunded: true });
+    });
+
+    it('has a launch price until its day, then the lasting one; a checkout opened before pays what it showed', async () => {
+      const launch = async (until: string) => db.sql`UPDATE store_products SET metadata = metadata || ${db.sql.json({ launch: { priceCents: 299, reducedPriceCents: 199, until } })} WHERE slug = ${KIT}`;
+      try {
+        const me = await fan('Juventus', 'GE');
+        const until = new Date(Date.now() + 60_000).toISOString();
+        await launch(until);
+        expect(await offer(me.id, KIT)).toMatchObject({ quote: { priceCents: 299 }, standardPriceCents: 299, launch: { until, thenPriceCents: 499 } });
+        expect(await offer(me.id, KIT, GE)).toMatchObject({ quote: { priceCents: 199 }, launch: { thenPriceCents: 299 } });
+        const seen = await offer(me.id, KIT);
+        const { sessionId } = await buy(me);
+        await launch(new Date(Date.now() - 1_000).toISOString());
+        await fulfil(stripe.paid(sessionId));
+        expect(await coins(me.id)).toBe(10_000);
+        const other = await fan('Juventus', 'GE');
+        const late = await offer(other.id, KIT);
+        expect(late.quote.priceCents).toBe(499);
+        expect(late.launch).toBeUndefined();
+        await expect(realMoneyService.createCheckout(me, KIT, seen.quoteHash, { ...US, choice: seen.quote.choice })).rejects.toMatchObject({ statusCode: 409 });
+      } finally {
+        await db.sql`UPDATE store_products SET metadata = metadata - 'launch' WHERE slug = ${KIT}`;
+      }
+    });
+
+    it('never holds one of the Toxic Cards', async () => {
+      const me = await fan('Celtic', 'NG');
+      await db.sql`INSERT INTO user_inventory (user_id, product_id, quantity) SELECT ${me.id}, id, 1 FROM store_products WHERE type = 'cosmetic' AND metadata->>'slot' = 'celebration' AND is_active AND metadata->>'pack' IS NULL`;
+      const kit = await offer(me.id, KIT);
+      expect(kit.contents!.some((line) => /^zm_cel_(binday|funeral|selfie|nap|clown)$/.test(line.slug))).toBe(false);
+      expect(kit.quote.converted).toHaveLength(1);
+    });
+
+    it('someone who owns every celebration is paid coins for the one inside', async () => {
+      const me = await fan('Celtic', 'NG');
+      await db.sql`INSERT INTO user_inventory (user_id, product_id, quantity) SELECT ${me.id}, id, 1 FROM store_products WHERE type = 'cosmetic' AND metadata->>'slot' = 'celebration' AND is_active`;
+      const { quote } = await offer(me.id, KIT);
+      expect(quote.converted).toHaveLength(1);
+      expect(quote.totalCoins).toBe(10_000 + quote.converted[0]!.coins);
+    });
+  });
+
+  describe('Star Packs for money (12-30 and 12-31: what was bought then is still honoured and refunded)', () => {
+    const PACK = 's3_star_samba_magic';
+    const packed = async (slug = PACK) => (await db.sql<Array<{ slug: string }>>`
+      SELECT line->>'slug' AS slug FROM store_products pack, jsonb_array_elements(pack.metadata->'contents') AS line WHERE pack.slug = ${slug}`).map((row) => row.slug);
+    const mine = async (userId: string, slug = PACK, pricing: { country: string | null } = US) => {
+      const found = (await realMoneyService.listStarPacks(userId, pricing)).offers.find((o) => o.slug === slug);
+      if (!found) throw new Error(`no Star Pack ${slug}`);
+      return found;
+    };
+    const buy = async (me: Buyer, slug = PACK) => realMoneyService.createCheckout(me, slug, (await mine(me.id, slug)).quoteHash, US);
+    // As they were sold before they cost coins.
+    beforeAll(() => db.sql`UPDATE store_products SET is_active = true, metadata = metadata - 'coinPrice' WHERE metadata->>'starPack' = 'true'`);
+    afterAll(() => db.sql`UPDATE store_products SET is_active = false, metadata = metadata || '{"coinPrice":25000}'::jsonb WHERE metadata->>'starPack' = 'true'`);
+
+    it('lists every pack with its price here, apart from the other offers and the catalogue', async () => {
+      const me = await user();
+      const { offers, tier } = await realMoneyService.listStarPacks(me.id, US);
+      expect(tier).toBe('standard');
+      expect(offers).toHaveLength(30);
+      for (const pack of offers) {
+        expect(pack).toEqual({ slug: pack.slug, priceCents: 499, standardPriceCents: 499, quoteHash: expect.stringMatching(/^[0-9a-f]{64}$/), coinPrice: null, claimed: false, claimRefunded: false });
+      }
+      expect((await mine(me.id, PACK, GE)).priceCents).toBe(299);
+      expect((await realMoneyService.listOffers(me.id, US)).offers.some((o) => o.slug.startsWith('s3_star_'))).toBe(false);
+      expect((await storeService.listProducts()).items.some((p) => p.slug.includes('star_samba_magic'))).toBe(false);
+    });
+
+    it('says whose packs come first: a club no Fan Kit has included', async () => {
+      const me = await user();
+      await db.sql`INSERT INTO leaderboard_club_aliases (alias, club_id) VALUES ('star test club', 'star-test-club') ON CONFLICT DO NOTHING`;
+      await db.sql`UPDATE users SET favorite_club = 'Star Test Club', country = 'TR' WHERE id = ${me.id}`;
+      expect(await realMoneyService.listStarPacks(me.id, US)).toMatchObject({ club: 'star-test-club', country: 'TR' });
+      await db.sql`DELETE FROM leaderboard_club_aliases WHERE alias = 'star test club'`;
+    });
+
+    it('no item is in two packs, sold for coins, or on sale by itself', async () => {
+      const [row] = await db.sql<Array<{ lines: number; items: number; active: number }>>`
+        SELECT count(*)::int AS lines, count(DISTINCT p.slug)::int AS items, (count(*) FILTER (WHERE p.is_active))::int AS active
+        FROM store_products pack, jsonb_array_elements(pack.metadata->'contents') AS line JOIN store_products p ON p.slug = line->>'slug'
+        WHERE pack.metadata->>'starPack' = 'true' AND p.metadata->>'buyVia' = 'star_packs' AND p.metadata->>'pack' = pack.metadata->>'chestId'`;
+      expect(row!.items).toBe(row!.lines);
+      expect(row!.items).toBeGreaterThan(200);
+      expect(row!.active).toBe(0);
+      const me = await user(1_000_000);
+      for (const slug of await packed()) await expect(storeService.purchaseWithCoins(me.id, slug, { requestId: randomUUID(), maxPrice: 100_000 })).rejects.toThrow();
+      expect(await coins(me.id)).toBe(1_000_000);
+    });
+
+    it('gives the whole look once, to wear at once; a refund takes it off and back', async () => {
+      const { usersService } = await import('../../src/modules/users/users.service.js');
+      const { zoneItemsService } = await import('../../src/modules/zone-items/zone-items.service.js');
+      const me = await user(700);
+      const { sessionId } = await buy(me);
+      const session = stripe.paid(sessionId);
+      await fulfil(session);
+      await fulfil(session);
+      for (const slug of await packed()) expect(await qty(me.id, slug)).toBe(1);
+      expect(await coins(me.id)).toBe(700);
+      expect(await mine(me.id)).toMatchObject({ claimed: true, claimRefunded: false });
+      await expect(realMoneyService.createCheckout(me, PACK, (await mine(me.id)).quoteHash, US)).rejects.toMatchObject({ statusCode: 409, code: 'already_claimed' });
+
+      const look = { skin: 'skin_male_white', hair: 'hair_star_samba_magic', jersey: 'jersey_star_samba_magic_2', boots: 'boots_star_samba_magic' };
+      await usersService.updateProfile(me.id, { avatarCustomization: look } as never);
+      await zoneItemsService.setLoadout(me.id, { celebration: 'star_samba_magic', ball: 'star_samba_magic' } as never);
+
+      stripe.refund(session.payment_intent as string);
+      await realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.refunded' }, session.payment_intent as string);
+      for (const slug of await packed()) expect(await qty(me.id, slug)).toBe(0);
+      const [after] = await db.sql<Array<{ avatar_customization: Record<string, string> }>>`SELECT avatar_customization FROM users WHERE id = ${me.id}`;
+      expect(after!.avatar_customization).toMatchObject({ skin: 'skin_male_white' });
+      for (const slot of ['hair', 'jersey', 'boots']) expect(after!.avatar_customization[slot]).toBeUndefined();
+      expect(await mine(me.id)).toMatchObject({ claimed: true, claimRefunded: true });
+    });
+
+    it('a refund that lands while the look is being put on is not undone by it', async () => {
+      const { usersService } = await import('../../src/modules/users/users.service.js');
+      const { usersRepo } = await import('../../src/modules/users/users.repo.js');
+      const me = await user();
+      const { sessionId } = await buy(me);
+      const session = stripe.paid(sessionId);
+      await fulfil(session);
+      const look = { skin: 'skin_male_white', hair: 'hair_star_samba_magic', jersey: 'jersey_star_samba_magic_1', boots: 'boots_star_samba_magic' };
+      const stored = async (id: string) => (await db.sql<Array<{ avatar_customization: Record<string, string> | null }>>`SELECT avatar_customization FROM users WHERE id = ${id}`)[0]!.avatar_customization ?? {};
+      const refund = (of: typeof session) => {
+        stripe.refund(of.payment_intent as string);
+        return realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.refunded' }, of.payment_intent as string);
+      };
+      // Owned when the request was checked, refunded before it is written: refused.
+      const check = usersRepo.unownedPackPartsInTx.bind(usersRepo);
+      const spy = vi.spyOn(usersRepo, 'unownedPackPartsInTx').mockImplementationOnce(async (...args) => {
+        await refund(session);
+        return check(...args);
+      });
+      await expect(usersService.updateProfile(me.id, { avatarCustomization: look } as never)).rejects.toMatchObject({ statusCode: 400 });
+      spy.mockRestore();
+      expect(Object.values(await stored(me.id)).join()).not.toContain('_star_');
+      // Nothing of a refused save stays: a new name sent with it neither.
+      const third = await user();
+      await fulfil(stripe.paid((await buy(third)).sessionId));
+      const nameOf = async () => (await db.sql<Array<{ nickname: string }>>`SELECT nickname FROM users WHERE id = ${third.id}`)[0]!.nickname;
+      const name = await nameOf();
+      const refused = vi.spyOn(usersRepo, 'unownedPackPartsInTx').mockResolvedValueOnce([{ slot: 'hair', partId: look.hair }]);
+      await expect(usersService.updateProfile(third.id, { nickname: `sp${randomUUID().slice(0, 8)}`, avatarCustomization: look } as never)).rejects.toMatchObject({ statusCode: 400 });
+      refused.mockRestore();
+      expect(await nameOf()).toBe(name);
+      // Both at once, whichever the database serves first.
+      for (let round = 0; round < 6; round += 1) {
+        const other = await user();
+        const bought = stripe.paid((await buy(other)).sessionId);
+        await fulfil(bought);
+        await Promise.all([usersService.updateProfile(other.id, { avatarCustomization: look } as never).catch(() => null), refund(bought)]);
+        expect(Object.values(await stored(other.id)).join()).not.toContain('_star_');
+      }
+    });
+
+    it("Stripe's page names the pack and what is in it in the buyer's language, each shirt by its team", async () => {
+      const me = await user();
+      const { sessionId } = await realMoneyService.createCheckout(me, PACK, (await mine(me.id)).quoteHash, { ...US, locale: 'es' });
+      const params = stripe.sessions.get(sessionId)!.params as unknown as { line_items: Array<{ price_data: { product_data: { name: string; description: string } } }> };
+      const { name, description } = params.line_items[0]!.price_data.product_data;
+      expect(name).toBe('Magia de samba');
+      expect(description).toBe('Peinado · Camiseta 10 (Barcelona) · Camiseta 10 (Brasil) · Botas · Celebración · Balón · Estadio');
+    });
+
+    it('two packs side by side: neither takes from the other', async () => {
+      const me = await user();
+      const other = 's3_star_little_genius';
+      const [first, second] = [await buy(me), await buy(me, other)];
+      await fulfil(stripe.paid(second.sessionId));
+      const session = stripe.paid(first.sessionId);
+      await fulfil(session);
+      stripe.refund(session.payment_intent as string);
+      await realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.refunded' }, session.payment_intent as string);
+      for (const slug of await packed(other)) expect(await qty(me.id, slug)).toBe(1);
+      for (const slug of await packed()) expect(await qty(me.id, slug)).toBe(0);
+    });
+
+    it('one broken row is left out, the other packs are still sold', async () => {
+      const me = await user();
+      const [row] = await db.sql<Array<{ metadata: Record<string, unknown> }>>`SELECT metadata FROM store_products WHERE slug = ${PACK}`;
+      const { skipOwned: _, ...broken } = row!.metadata;
+      await db.sql`UPDATE store_products SET metadata = ${db.sql.json(broken as never)} WHERE slug = ${PACK}`;
+      try {
+        const { offers } = await realMoneyService.listStarPacks(me.id, US);
+        expect(offers).toHaveLength(29);
+      } finally {
+        await db.sql`UPDATE store_products SET metadata = ${db.sql.json(row!.metadata as never)} WHERE slug = ${PACK}`;
+      }
+    });
+
+    it('an item is never sold inside a bundle that is not its own', async () => {
+      const me = await user();
+      const [row] = await db.sql<Array<{ metadata: Record<string, unknown> }>>`SELECT metadata FROM store_products WHERE slug = ${PACK}`;
+      await db.sql`UPDATE store_products SET metadata = ${db.sql.json({ ...row!.metadata, contents: [{ slug: 'avatar_hair_star_little_genius', quantity: 1 }] } as never)} WHERE slug = ${PACK}`;
+      try {
+        expect((await realMoneyService.listStarPacks(me.id, US)).offers.some((o) => o.slug === PACK)).toBe(false);
+      } finally {
+        await db.sql`UPDATE store_products SET metadata = ${db.sql.json(row!.metadata as never)} WHERE slug = ${PACK}`;
+      }
+    });
+  });
+
+  describe('Star Outfits (owner 12-31: the Star Packs, 25,000 coins each, once per account, never for money)', () => {
+    const PACK = 's3_star_samba_magic';
+    const PRICE = 25_000;
+    const packed = async (slug = PACK) => (await db.sql<Array<{ slug: string }>>`
+      SELECT line->>'slug' AS slug FROM store_products pack, jsonb_array_elements(pack.metadata->'contents') AS line WHERE pack.slug = ${slug}`).map((row) => row.slug);
+    const mine = async (userId: string, slug = PACK) => (await realMoneyService.listStarPacks(userId, US)).offers.find((o) => o.slug === slug)!;
+    const buy = (userId: string, options: { requestId?: string; maxPrice?: number } = {}, slug = PACK) =>
+      storeService.purchaseWithCoins(userId, slug, { requestId: randomUUID(), maxPrice: PRICE, ...options });
+    const setPrice = (price: number | null) => (price === null
+      ? db.sql`UPDATE store_products SET metadata = metadata - 'coinPrice' WHERE slug = ${PACK}`
+      : db.sql`UPDATE store_products SET metadata = metadata || ${db.sql.json({ coinPrice: price })} WHERE slug = ${PACK}`);
+    beforeAll(() => db.sql`UPDATE store_products SET is_active = true WHERE metadata->>'starPack' = 'true'`);
+    afterAll(() => db.sql`UPDATE store_products SET is_active = false WHERE metadata->>'starPack' = 'true'`);
+
+    it('lists all 30 at their price in coins, also while nothing is sold for money', async () => {
+      const me = await user();
+      const { offers } = await realMoneyService.listStarPacks(me.id, US);
+      expect(offers).toHaveLength(30);
+      expect(new Set(offers.map((o) => o.coinPrice))).toEqual(new Set([PRICE]));
+      const real = config.REAL_MONEY_ENABLED;
+      (config as { REAL_MONEY_ENABLED: boolean }).REAL_MONEY_ENABLED = false;
+      try {
+        expect((await realMoneyService.listStarPacks(me.id, US)).offers).toHaveLength(30);
+      } finally {
+        (config as { REAL_MONEY_ENABLED: boolean }).REAL_MONEY_ENABLED = real;
+      }
+    });
+
+    it('takes the coins and gives the whole look; the same request again charges nothing', async () => {
+      const { usersService } = await import('../../src/modules/users/users.service.js');
+      const me = await user(30_000);
+      const requestId = randomUUID();
+      const bought = await buy(me.id, { requestId });
+      expect(bought.receipt).toMatchObject({ productSlug: PACK, coinsSpent: PRICE, replayed: false });
+      expect(Object.keys(bought.receipt!.granted).sort()).toEqual((await packed()).sort());
+      expect(await coins(me.id)).toBe(5_000);
+      for (const slug of await packed()) expect(await qty(me.id, slug)).toBe(1);
+      expect((await buy(me.id, { requestId })).receipt).toMatchObject({ coinsSpent: PRICE, replayed: true });
+      expect(await coins(me.id)).toBe(5_000);
+      expect(await mine(me.id)).toMatchObject({ claimed: true, claimRefunded: false });
+      expect((await mine(me.id, 's3_star_little_genius')).claimed).toBe(false);
+      await usersService.updateProfile(me.id, { avatarCustomization: { skin: 'skin_male_white', hair: 'hair_star_samba_magic', jersey: 'jersey_star_samba_magic_2', boots: 'boots_star_samba_magic' } } as never);
+    });
+
+    it('two taps at once: one pays, the other finds it owned', async () => {
+      const me = await user(100_000);
+      const results = await Promise.allSettled([buy(me.id), buy(me.id)]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect((results.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject({ statusCode: 409, code: 'already_owned' });
+      expect(await coins(me.id)).toBe(75_000);
+    });
+
+    it('nothing is taken when it cannot be bought: too few coins, a higher price, no request id, off sale', async () => {
+      const poor = await user(PRICE - 1);
+      await expect(buy(poor.id)).rejects.toMatchObject({ statusCode: 400 });
+      expect(await coins(poor.id)).toBe(PRICE - 1);
+      const me = await user(100_000);
+      await expect(buy(me.id, { maxPrice: PRICE - 1 })).rejects.toMatchObject({ statusCode: 409, code: 'price_changed' });
+      await expect(buy(me.id, { requestId: undefined })).rejects.toMatchObject({ statusCode: 400 });
+      await db.sql`UPDATE store_products SET is_active = false WHERE slug = ${PACK}`;
+      try {
+        await expect(buy(me.id)).rejects.toMatchObject({ statusCode: 404 });
+      } finally {
+        await db.sql`UPDATE store_products SET is_active = true WHERE slug = ${PACK}`;
+      }
+      expect(await coins(me.id)).toBe(100_000);
+      for (const slug of await packed()) expect(await qty(me.id, slug)).toBe(0);
+    });
+
+    it('no checkout for money opens; one opened before and paid after it was bought for coins is refunded', async () => {
+      const me = await user(PRICE);
+      await setPrice(null);
+      let sessionId: string;
+      try {
+        ({ sessionId } = await realMoneyService.createCheckout(me, PACK, (await mine(me.id)).quoteHash, US));
+      } finally {
+        await setPrice(PRICE);
+      }
+      const old = oldCatalogue.enabled;
+      oldCatalogue.enabled = false;
+      try {
+        await expect(realMoneyService.createCheckout(me, PACK, (await mine(me.id)).quoteHash, US)).rejects.toMatchObject({ statusCode: 404 });
+      } finally {
+        oldCatalogue.enabled = old;
+      }
+      await buy(me.id);
+      const late = stripe.paid(sessionId);
+      await fulfil(late);
+      expect((await purchase(sessionId)).grant_result).toMatchObject({ duplicateOf: expect.any(String), items: [] });
+      expect(stripe.refunds.get(late.payment_intent as string)).toHaveLength(1);
+      for (const slug of await packed()) expect(await qty(me.id, slug)).toBe(1);
+      expect(await coins(me.id)).toBe(0);
+      expect(await mine(me.id)).toMatchObject({ claimed: true, claimRefunded: false });
+    });
+
+    it('bought once is bought for good, also when the pack holds something they do not have', async () => {
+      const me = await user(100_000);
+      await buy(me.id);
+      // As after the pack gets another item.
+      const [other] = await packed();
+      await db.sql`DELETE FROM user_inventory WHERE user_id = ${me.id} AND product_id = (SELECT id FROM store_products WHERE slug = ${other!})`;
+      expect((await mine(me.id)).claimed).toBe(true);
+      await expect(buy(me.id)).rejects.toMatchObject({ statusCode: 409, code: 'already_claimed' });
+      expect(await coins(me.id)).toBe(75_000);
+    });
+
+    it('bought for money and refunded: not sold again for coins either', async () => {
+      const me = await user(100_000);
+      await setPrice(null);
+      let sessionId: string;
+      try {
+        ({ sessionId } = await realMoneyService.createCheckout(me, PACK, (await mine(me.id)).quoteHash, US));
+      } finally {
+        await setPrice(PRICE);
+      }
+      const session = stripe.paid(sessionId);
+      await fulfil(session);
+      await expect(buy(me.id)).rejects.toMatchObject({ statusCode: 409, code: 'already_owned' });
+      stripe.refund(session.payment_intent as string);
+      await realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.refunded' }, session.payment_intent as string);
+      expect(await mine(me.id)).toMatchObject({ claimed: true, claimRefunded: true });
+      await expect(buy(me.id)).rejects.toMatchObject({ statusCode: 409, code: 'already_claimed' });
+      expect(await coins(me.id)).toBe(100_000);
+    });
+  });
+
+  describe('Toxic Cards (owner 12-26: 17 celebrations and 29 emotes, once per account, what is owned left out)', () => {
+    const PACK = 's3_toxic_cards';
+    const packed = async () => (await db.sql<Array<{ slug: string }>>`SELECT slug FROM store_products WHERE metadata->>'pack' = 'toxic_cards' AND is_active ORDER BY slug`).map((row) => row.slug);
+
+    it('gives all of it: every celebration for its moment, every emote', async () => {
+      const { momentsRepo } = await import('../../src/modules/moments/moments.repo.js');
+      const { MOMENTS, DARK_ART_GOALS } = await import('../../src/modules/moments/moments.constants.js');
+      const { boughtEmotes } = await import('../../src/modules/emotes/emotes.service.js');
+      const { EMOTES, EMOTE_SETS } = await import('../../src/modules/emotes/emotes.constants.js');
+      expect(Object.values(EMOTE_SETS).flat().sort()).toEqual([...EMOTES].sort());
+      const me = await user(500);
+      const pack = await offer(me.id, PACK);
+      expect(pack).toMatchObject({ limit: 'account', claimed: false, storeValue: null, storeValueCents: null, quote: { priceCents: 599, coins: 0, totalCoins: 0, converted: [] } });
+      expect(pack.contents).toHaveLength(21);
+      expect((await offer(me.id, PACK, GE)).quote.priceCents).toBe(349);
+      const { sessionId } = await checkout(me, PACK);
+      const session = stripe.paid(sessionId);
+      await fulfil(session);
+      await fulfil(session);
+      expect(await coins(me.id)).toBe(500);
+      for (const slug of await packed()) expect(await qty(me.id, slug)).toBe(1);
+      const owned = new Set((await momentsRepo.owned([me.id])).flatMap((row) => row.ids));
+      expect([...new Set([...Object.values(MOMENTS).flat(), ...DARK_ART_GOALS])].filter((id) => !owned.has(id))).toEqual([]);
+      expect([...(await boughtEmotes([me.id])).get(me.id)!].sort()).toEqual([...EMOTES].sort());
+      expect((await offer(me.id, PACK)).claimed).toBe(true);
+      // A full refund takes it all back.
+      stripe.refund(session.payment_intent as string);
+      await realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.refunded' }, session.payment_intent as string);
+      for (const slug of await packed()) expect(await qty(me.id, slug)).toBe(0);
+      expect(await coins(me.id)).toBe(500);
+    });
+
+    it('leaves out what is owned, also what was bought while paying, and never pays coins for it', async () => {
+      const me = await user();
+      await grant(me.id, 'zm_cel_funeral');
+      const pack = await offer(me.id, PACK);
+      expect(pack.quote.items.map((item) => item.slug)).not.toContain('zm_cel_funeral');
+      expect(pack.quote.converted).toEqual([]);
+      const { sessionId } = await checkout(me, PACK);
+      await grant(me.id, 'toxic_emotes_faces');
+      await fulfil(stripe.paid(sessionId));
+      expect(await coins(me.id)).toBe(0);
+      expect((await purchase(sessionId)).grant_result).toMatchObject({ totalCoins: 0, skipped: ['toxic_emotes_faces'] });
+      for (const slug of await packed()) expect(await qty(me.id, slug)).toBe(1);
+    });
+
+    it('is not sold to someone who owns everything in it; paid all the same, the money goes back', async () => {
+      const me = await user();
+      const { sessionId, quoteHash } = await checkout(me, PACK);
+      for (const slug of await packed()) await grant(me.id, slug);
+      const session = stripe.paid(sessionId);
+      await fulfil(session);
+      expect((await purchase(sessionId)).grant_result).toMatchObject({ nothingLeft: true, items: [], totalCoins: 0 });
+      expect(stripe.refunds.get(session.payment_intent as string)).toHaveLength(1);
+      const all = await offer(me.id, PACK);
+      expect(all).toMatchObject({ claimed: true, storeValue: 0 });
+      await expect(realMoneyService.createCheckout(me, PACK, all.quoteHash, US)).rejects.toMatchObject({ statusCode: 409, code: 'already_owned' });
+      expect(quoteHash).not.toBe(all.quoteHash);
+    });
+
+    it('never sells one of its items for coins, nor lists it (owner 12-30: money only)', async () => {
+      const me = await user(200_000);
+      const slugs = await packed();
+      expect(slugs).toHaveLength(21);
+      const listed = new Set((await storeService.listProducts()).items.map((item) => item.slug));
+      expect(listed.has(PACK)).toBe(true);
+      for (const slug of slugs) {
+        expect(listed.has(slug), slug).toBe(false);
+        await expect(storeService.purchaseWithCoins(me.id, slug, { requestId: randomUUID() }), slug).rejects.toMatchObject({ statusCode: 409, code: 'earn_only' });
+        expect(await qty(me.id, slug)).toBe(0);
+      }
+      expect(await coins(me.id)).toBe(200_000);
+    });
+  });
+
   describe('Season Pass (owner 12-03: every Season Road item now, once per season)', () => {
     const PASS = 's3_season_pass';
     const ROAD_BALL = 'zm_ball_season3_road';

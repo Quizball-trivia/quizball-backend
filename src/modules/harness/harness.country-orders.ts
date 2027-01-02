@@ -4,6 +4,8 @@ import { marketsService } from '../markets/index.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import { sql } from '../../db/index.js';
 import { steadyCache } from '../hq/hq.cache.js';
+import { deskLevels } from './harness.local-desk-orders.js';
+import { LOCAL_CATEGORY } from './harness.local-desk.pure.js';
 import { harnessRepo, splitCount } from './harness.repo.js';
 import { forPlayersIn } from './harness.wishes.days.js';
 import type { CreateCountryOrderBody } from './harness.schemas.js';
@@ -25,8 +27,8 @@ export type OrderRow = Awaited<ReturnType<typeof harnessRepo.orders>>[number];
 export interface OrderCategory { id: string; name: string; home: string | null; only: boolean; questions: number; fits: boolean }
 
 /** Pure: an order cut into briefs no bigger than one batch, each of one difficulty. */
-export function partsOf(count: number, difficulty: string): Array<[string, number]> {
-  return splitCount(count, difficulty).flatMap(([level, n]) =>
+export function partsOf(count: number, difficulty: string, levels: (count: number, difficulty: string) => Array<[string, number]> = splitCount): Array<[string, number]> {
+  return levels(count, difficulty).flatMap(([level, n]) =>
     Array.from({ length: Math.ceil(n / BRIEF_MAX) }, (_, i): [string, number] => [level, Math.min(BRIEF_MAX, n - i * BRIEF_MAX)]));
 }
 
@@ -77,7 +79,7 @@ async function kickOffFits(fresh = false): Promise<(c: { id: string; slug: strin
     sql<Array<{ slug: string }>>`SELECT jsonb_array_elements_text(value) AS slug FROM harness.policies WHERE key = 'classic.kick_off.next' AND jsonb_typeof(value) = 'array'`,
   ]);
   if (fresh && catalog.oldSince !== null) throw new Error('The Kick Off catalog could not be read again');
-  const live = new Set(catalog.value.categories.map((c) => c.id));
+  const live = new Set([...catalog.value.categories, ...(catalog.value.own ?? [])].map((c) => c.id));
   const waiting = new Set(next.map((r) => r.slug));
   return (c) => live.has(c.id) || waiting.has(c.slug);
 }
@@ -149,6 +151,20 @@ export const countryOrders = {
     if ('sorry' in category) throw new ValidationError(category.sorry, { field: 'categoryId', categories: category.choices });
     const id = await harnessRepo.createOrder({ categoryId: category.id, parts: partsOf(body.count, body.difficulty), topic: market ? forPlayersIn(market.name, body.about) : body.about, market: market?.code ?? null, forGame: body.game, by });
     await harnessRepo.note('steering', `${by} ordered ${body.count} ${body.count === 1 ? 'question' : 'questions'} for ${market?.name ?? 'everybody'} (${category.name}, for ${SAID[body.game]}): ${body.about}`).catch(() => undefined);
+    return orderView((await harnessRepo.orders(null, id))[0]!);
+  },
+
+  /**
+   * For the solo games of one country: they go to its players alone, like an order of the local desk (`local_game`), and never
+   * into a category everybody has. Money Drop is the one that asks such questions.
+   */
+  async createLocal(code: string, body: Omit<CreateCountryOrderBody, 'game' | 'categoryId'>, userId: string | null | undefined): Promise<CountryOrder> {
+    const by = await person(userId, 'order questions');
+    const market = await countryOf(code);
+    const [category] = await sql<Array<{ id: string }>>`SELECT id FROM public.categories WHERE slug = ${`${LOCAL_CATEGORY}${code}`} AND market = ${code} AND market_only`;
+    if (!category) throw new ValidationError(`Daily challenges have no questions of their own for ${market.name} yet. Ask for Kick Off, or for all countries.`, { field: 'market' });
+    const id = await harnessRepo.createOrder({ categoryId: category.id, parts: partsOf(body.count, body.difficulty, deskLevels), topic: forPlayersIn(market.name, body.about), market: code, forGame: 'daily-challenges', localGame: 'moneyDrop', by });
+    await harnessRepo.note('steering', `${by} ordered ${body.count} ${body.count === 1 ? 'question' : 'questions'} for players in ${market.name} alone (Money Drop): ${body.about}`).catch(() => undefined);
     return orderView((await harnessRepo.orders(null, id))[0]!);
   },
 

@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { choreographyContentSchema } from '../guess-the-goal/guess-the-goal.schemas.js';
+import { STRIKES } from '../guess-the-goal/guess-the-goal.types.js';
+import { brokenNote, brokenTexts } from '../questions/broken-words.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import type { ShelfItem } from './harness.game-shelves.js';
 import { bytesNamed, clipSha } from './harness.goal-clip.js';
@@ -48,7 +50,7 @@ export const withClipOf = (goal: Goal, row: OnClip): Goal => (sameClip(goal, row
 
 const point = z.tuple([z.number(), z.number()]);
 const player = z.object({ id: z.string().min(1).max(32), team: z.enum(['attack', 'defense', 'keeper']), at: point });
-const step = z.object({ kind: z.enum(['pass', 'carry', 'run', 'shot']), player: z.string().min(1).max(32), to: point, via: point.optional(), loft: z.number().optional(), withPrev: z.boolean().optional(), duration: z.number().positive() });
+const step = z.object({ kind: z.enum(['pass', 'carry', 'run', 'shot']), player: z.string().min(1).max(32), to: point, via: point.optional(), loft: z.number().optional(), strike: z.enum(STRIKES).optional(), withPrev: z.boolean().optional(), duration: z.number().positive() });
 /** The board at the pace of the game, and where in the clip it begins and ends. The worker makes both from one drawing. */
 export const drawnSchema = z.object({
   players: z.array(player).min(2).max(22), steps: z.array(step).min(2).max(60),
@@ -85,6 +87,10 @@ export function languagesMissing(goal: Pick<Goal, 'title' | 'options' | 'fun_fac
   const texts = [goal.title, ...arr(goal.options).map((o) => obj(o).text), ...(goal.fun_fact ? [goal.fun_fact] : []), ...(goal.bonus ? [bonus.question, ...arr(bonus.options).map((o) => obj(o).text)] : [])];
   return ROOM_LOCALES.filter((l) => texts.some((t) => !str(obj(t)[l])));
 }
+
+/** Pure: the texts of this goal with a broken word in them. Not a fault of the drawing: drawing it again mends no text. */
+export const brokenIn = (goal: Pick<Goal, 'title' | 'options' | 'fun_fact' | 'bonus'>): string[] =>
+  brokenTexts({ title: goal.title, options: goal.options, fun_fact: goal.fun_fact, bonus: goal.bonus }).map((t) => `${t.path}: ${brokenNote(t.words)}`);
 
 const rightOption = (options: unknown): string => en(obj(arr(options).map(obj).find((o) => o.is_correct === true)).text);
 /** Pure: what has to be true for the goal's texts to be right. `about` says what goes when it is not: the whole goal, or only that line. */
@@ -380,7 +386,7 @@ const noCopy = (said: J): NoCopy | null => (said.no_copy ? (said.no_copy as NoCo
 export const notCopied = (c: NoCopy): string => `Could not copy the video, ${c.times} times (${c.why}). Send it back to be drawn again when the video can be read, or turn it down.`;
 const NEW_FILE = 'Another video lies at the address of its clip than when it was drawn before, so it is drawn afresh from the new one.';
 /** Whoever took it out saw something the gate did not. */
-const HAND = 'A person sent it back before, so only a person puts it in the game.';
+const HAND = 'A person sent it back or took it out before, so only a person puts it in the game.';
 const HAND_CLIP = 'Its clip was put together by us or does not show the whole move, so only a person puts it in the game.';
 const score = (v: unknown): number | null => (typeof v === 'number' && v >= 0 && v <= 10 ? v : null);
 /** Pure: the gate's word on a goal that waits for a person, whether the gate is on or not: that all proofs hold, or what is missing. */

@@ -13,6 +13,7 @@ import { readCountdown } from './countdown.read.js';
 import { looksPrivate, storable } from '../../content-gaps/content-gaps.buffer.js';
 import type { PassChainUnread } from '../pass-chain.resolve.js';
 import { CD_CLUE_COSTS, freeCluesFor, isClueKey, type CdClueKey } from '../../partners/games/card-detective/cd-partner.rules.js';
+import { isDeskItem } from '../local-questions.js';
 
 export type EndCause = 'answered' | 'timeout' | 'skipped';
 
@@ -248,8 +249,11 @@ const moneyDropRules: AttemptRules<MoneyDropItem, MoneyDropState, MoneyDropActio
     const startingMoney = num(session.startingMoney, 1000);
     // Options in the attempt's own order (the bank's order is not the browser's to keep).
     const items = asArray<MoneyDropItem>(session.questions).map((item) => {
-      const order = shuffle(item.options.map((_, i) => i));
-      return { ...item, options: order.map((i) => item.options[i]), correctAnswerIndex: order.indexOf(item.correctAnswerIndex) };
+      const mixed = (q: MoneyDropItem): MoneyDropItem => {
+        const order = shuffle(q.options.map((_, i) => i));
+        return { ...q, options: order.map((i) => q.options[i]), correctAnswerIndex: order.indexOf(q.correctAnswerIndex) };
+      };
+      return isDeskItem(item) ? { ...mixed(item), spare: mixed(item.spare as MoneyDropItem) } : mixed(item);
     });
     return {
       items,
@@ -259,7 +263,7 @@ const moneyDropRules: AttemptRules<MoneyDropItem, MoneyDropState, MoneyDropActio
   seconds: (header) => num(header.secondsPerQuestion, 30),
   initialState: () => ({ resolved: false }),
   view: (item, s) => ({
-    ...without(item, ['correctAnswerIndex', 'clue']),
+    ...without(item, ['correctAnswerIndex', 'clue', 'desk', 'spare', 'version']),
     hasClue: typeof item.clue === 'string' && item.clue.trim().length > 0,
     clue: s.clueShown ? item.clue : null,
     hiddenAnswers: s.hidden ?? [],
@@ -738,6 +742,8 @@ interface CardItem {
   nationCode: string;
   league: string;
   club: string;
+  leagueName?: string;
+  clubName?: string;
   stats: Record<'pac' | 'sho' | 'pas' | 'dri' | 'def' | 'phy', number>;
   faceUrl: string | null;
   [key: string]: unknown;
@@ -755,8 +761,8 @@ function cardClues(card: CardItem, open: CdClueKey[]): Record<string, unknown> {
     if (key === 'rating') clues.rating = card.overall;
     else if (key === 'position') clues.position = card.position;
     else if (key === 'nation') clues.nation = { name: card.nation, code: card.nationCode };
-    else if (key === 'league') clues.league = card.league;
-    else if (key === 'club') clues.club = card.club;
+    else if (key === 'league') Object.assign(clues, { league: card.league }, card.leagueName && { leagueName: card.leagueName });
+    else if (key === 'club') Object.assign(clues, { club: card.club }, card.clubName && { clubName: card.clubName });
     else clues[key] = card.stats[key];
   }
   return clues;
@@ -807,6 +813,8 @@ const cardDetectiveRules: AttemptRules<CardItem, CardState, { type: 'buy'; clue:
     nationCode: item.nationCode,
     league: item.league,
     club: item.club,
+    leagueName: item.leagueName,
+    clubName: item.clubName,
     stats: item.stats,
     faceUrl: item.faceUrl,
     solved: s.solved === true,

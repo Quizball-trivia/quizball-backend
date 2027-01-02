@@ -1,3 +1,5 @@
+import { countryTopicHolds } from './country-topic.js';
+import type { MarketViewer } from '../markets/markets.viewer.js';
 import type { Category, I18nField } from '../../db/types.js';
 import {
   categoriesRepo,
@@ -13,6 +15,7 @@ import { logger } from '../../core/logger.js';
 import { getLocalizedString } from '../../lib/localization.js';
 import { logAudit } from '../activity/audit.js';
 import { invalidateCategoryCache } from '../lobbies/lobbies.service.js';
+import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import postgres from 'postgres';
 import { marketsService } from '../markets/index.js';
 import type { DeleteCategoryResult } from './categories.schemas.js';
@@ -62,10 +65,11 @@ export const categoriesService = {
    * Get category by ID.
    * Throws NotFoundError if category doesn't exist.
    */
-  async getById(id: string): Promise<Category> {
+  /** `viewer`: a player is not told of one of another country alone, nor of one of their own that is switched off, where that country's questions stand. */
+  async getById(id: string, viewer?: MarketViewer): Promise<Category> {
     const category = await categoriesRepo.getById(id);
 
-    if (!category) {
+    if (!category || (viewer && !viewer.all && category.market_only && !(category.is_active && viewer.market === category.market))) {
       throw new NotFoundError('Category not found');
     }
 
@@ -156,7 +160,7 @@ export const categoriesService = {
       );
     }
 
-    const category = await categoriesRepo.update(id, data);
+    const category = await countryTopicHolds(() => categoriesRepo.update(id, data));
 
     if (!category) {
       throw new NotFoundError('Category not found');
@@ -164,6 +168,7 @@ export const categoriesService = {
 
     // The match pools cache each category's market fields.
     if (marketChanged) invalidateCategoryCache();
+    if (marketChanged || data.isActive !== undefined) zoneCategoryCatalog.changed();
 
     logger.info({ categoryId: id, newParentId: category.parent_id }, 'Updated category');
 
@@ -259,6 +264,11 @@ export const categoriesService = {
       throw new ConflictError('Cannot delete category with child categories');
     }
 
+    const topic = await categoriesRepo.countryTopic(id);
+    if (topic === 'begun') throw new ConflictError('This category is a Kick Off topic for one country and cannot be deleted. Switch it off instead.');
+    // Its questions go in a step of their own: a yes to the topic between that and the category would keep the category and lose them.
+    if (topic === 'listed' && options?.cascade) throw new ConflictError('This category is on the list of Kick Off topics for one country. Take it off that list before you delete it with its questions.');
+
     // Handle cascade delete of questions
     let deletedQuestionCount = 0;
     let archivedQuestionCount = 0;
@@ -310,7 +320,7 @@ export const categoriesService = {
     }
 
     try {
-      await categoriesRepo.delete(id);
+      await countryTopicHolds(() => categoriesRepo.delete(id));
       invalidateCategoryCache();
 
       logger.info({ categoryId: id, cascade: options?.cascade ?? false }, 'Deleted category');
@@ -352,6 +362,7 @@ export const categoriesService = {
         );
 
         const archivedCategory = await categoriesRepo.update(id, { isActive: false });
+        zoneCategoryCatalog.changed();
         if (!archivedCategory) {
           throw new NotFoundError('Category not found');
         }

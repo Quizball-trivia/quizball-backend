@@ -23,6 +23,7 @@ const fakeRedis = {
       hDel: (k: string, field: string) => { ops.push(() => { hash(k).delete(field); }); return chain; },
       hSet: (k: string, field: string, value: string) => { ops.push(() => { hash(k).set(field, value); }); return chain; },
       expire: () => chain,
+      set: (key: string, value: string) => { ops.push(() => { strings.set(key, value); }); return chain; },
       del: (key: string) => { ops.push(() => { strings.delete(key); }); return chain; },
       exec: async () => { ops.forEach((op) => op()); return []; },
     };
@@ -326,4 +327,44 @@ describe('zone queue: Season 3 compatibility', () => {
     expect(create.mock.calls[0][0]).not.toHaveProperty('helplines');
   });
 
+});
+
+describe('zone queue: a rematch', () => {
+  const player = (userId: string) => ({ userId, isGuest: false, socketId: `s-${userId}` });
+  it('starts an ordinary queue match for the two, without either ever standing in the queue', async () => {
+    socketOf('u1', 's-u1'); socketOf('u2', 's-u2');
+    zset.set('someone-else', 1);
+    expect(await mm.startRematch(io, [player('u1'), player('u2')], null)).toBe('match-1');
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0]).toMatchObject({ origin: 'queue', maxVersion: 6, players: [{ userId: 'u1' }, { userId: 'u2' }] });
+    expect([...zset.keys()]).toEqual(['someone-else']);
+    expect(queuedFor('u1')).toBeNull();
+    expect(sent.filter((s) => s.payload.state === 'matched')).toHaveLength(2);
+  });
+
+  it('starts nothing while one of them is already searching again, and leaves that search alone', async () => {
+    const one = socketOf('u1', 's-u1'); socketOf('u2', 's-u2');
+    await mm.handleSearchStart(io, one.socket, { attemptId: 'a-1', receivedAt: Date.now() });
+    const queued = queuedFor('u1');
+    expect(await mm.startRematch(io, [player('u2'), player('u1')], null)).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+    expect(queuedFor('u1')).toBe(queued);
+    expect(queuedFor('u2')).toBeNull();
+  });
+
+  it('leaves nobody marked as searching when preparing the second one fails', async () => {
+    socketOf('u1', 's-u1'); socketOf('u2', 's-u2');
+    vi.mocked(userSessionGuardService.prepareForQueueJoin).mockResolvedValueOnce({ ok: true } as never).mockRejectedValueOnce(new Error('database away'));
+    await expect(mm.startRematch(io, [player('u1'), player('u2')], null)).rejects.toThrow('database away');
+    expect(create).not.toHaveBeenCalled();
+    expect(queuedFor('u1')).toBeNull();
+    expect(queuedFor('u2')).toBeNull();
+  });
+
+  it('never seats another computer player for the one asked for', async () => {
+    socketOf('u1', 's-u1');
+    expect(await mm.startRematch(io, [player('u1')], 'bot-9')).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+    expect(queuedFor('u1')).toBeNull();
+  });
 });

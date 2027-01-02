@@ -18,6 +18,7 @@ import { z } from 'zod';
 import { ROOM_LOCALES } from '../src/modules/room/room.types.js';
 import { boardMatcher, clueProblem, clueTerm, codenamesWordItemSchema, WORDS_BOARD, wordItemId, wordTag } from '../src/modules/room/games/codenames/codenames.rules.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
+import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
 
 const deckSchema = z.object({
   lang: z.enum(ROOM_LOCALES),
@@ -45,6 +46,7 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const target = resolvePistasSeedTarget(process.env.DATABASE_URL, args.target);
   if (!args.file) throw new Error('--file <deck.json> is required');
+  await stopOnBrokenWords(target, args.file);
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(resolve(args.file), 'utf8'));

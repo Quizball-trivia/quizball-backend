@@ -28,6 +28,16 @@ const dailyChallengeLocaleOpenApiQuerySchema = z.object({
   locale: z.string().min(2).max(16).optional(),
 });
 
+const placesSchema = z.number().int().min(0).max(5);
+const localContentTodayResponseSchema = z.object({
+  country: z.string().nullable(),
+  games: z.object({ moneyDrop: placesSchema, careerPath: placesSchema, missingXi: placesSchema, countdown: placesSchema }),
+  /** The dailies whose whole day is the country's own for whoever starts now ('grid-daily', 'tenable', 'football-race'). Missing: none. */
+  days: z.array(z.string()).optional(),
+  /** How many pairs of today's Played for Both are the country's own for whoever starts now. Missing: none. */
+  pairs: z.number().int().min(1).max(3).optional(),
+});
+
 export function registerDailyChallengesOpenApi(registry: OpenAPIRegistry): void {
   const dailyChallengeSettingsOpenApiSchema = dailyChallengeSettingsSchema.openapi('DailyChallengeSettings');
   const adminDailyChallengeCategoryOptionOpenApiSchema = adminDailyChallengeCategoryOptionSchema.openapi('AdminDailyChallengeCategoryOption');
@@ -42,6 +52,17 @@ export function registerDailyChallengesOpenApi(registry: OpenAPIRegistry): void 
   registry.register('SetDailyComebackReminderResponse', setDailyComebackReminderResponseSchema.openapi('SetDailyComebackReminderResponse'));
   registry.register('ResetDailyChallengeResponse', resetDailyChallengeResponseSchema.openapi('ResetDailyChallengeResponse'));
   registry.register('AdminDailyChallengeConfigResponse', adminDailyChallengeConfigResponseOpenApiSchema);
+
+  registry.register('LocalContentTodayResponse', localContentTodayResponseSchema.openapi('LocalContentTodayResponse'));
+  registerEndpoint(registry, {
+    method: 'get',
+    path: '/api/v1/local-content/me',
+    summary: 'How many places of today\'s solo games are the player\'s country\'s own (0 while switched off). Without an account: of the country of the address, and a game above 0 is open for guests',
+    tags: ['Daily Challenges'],
+    responses: {
+      200: { description: 'The country, only while it is switched on for this player, and the number of places per game', schema: localContentTodayResponseSchema },
+    },
+  });
 
   registerEndpoint(registry, {
     method: 'get',

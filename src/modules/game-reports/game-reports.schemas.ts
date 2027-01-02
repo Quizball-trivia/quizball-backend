@@ -1,5 +1,9 @@
 import { z } from 'zod';
+import { newGameKeys } from '../games/new-games.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
+
+/** The shelf of a report that names no item: it is a row of its own in HQ (game_reports.about), for a person. */
+export const NO_ITEM = 'none';
 
 export const REPORT_KINDS = ['answer_right', 'question_wrong', 'translation_wrong', 'picture_or_name_wrong', 'other'] as const;
 export type ReportKind = (typeof REPORT_KINDS)[number];
@@ -8,7 +12,7 @@ export type ReportKind = (typeof REPORT_KINDS)[number];
 export const REPORT_GAMES = [
   'zone-match', 'auction', 'pistas', 'minuto', 'darts501', 'conexiones', 'dato-falso', 'buscaminas', 'football-race', 'codenames', 'draft', 'sky-shot',
   'daily-challenges', 'aproximado', 'free-kicks', 'squad-spin', 'guess-the-goal', 'tenable', 'shared-player', 'name-chain', 'grid-daily', 'football-grid', 'ultimo',
-  'career-path', 'countdown', 'football-treble', 'party-quiz',
+  'career-path', 'countdown', 'football-treble', 'party-quiz', ...newGameKeys,
 ] as const;
 export type ReportGame = (typeof REPORT_GAMES)[number];
 
@@ -25,7 +29,7 @@ export const gameReportSchema = z.object({
   context: z.string().min(1).max(64),
   /** Which one of it, from 0: the round, question, kick, card, spin or square. */
   round: z.number().int().min(0).max(199).optional(),
-  /** Only where the browser knows an id anyway (a question of Kick Off or Free Kicks, a footballer in Auction): checked, never trusted. */
+  /** Only where the browser knows an id anyway (a question of Kick Off, Free Kicks or Football Treble, a footballer in Auction): checked, never trusted. */
   ref: z.string().min(1).max(120).optional(),
   kind: z.enum(REPORT_KINDS),
   typed: z.string().max(TYPED_MAX).optional(),

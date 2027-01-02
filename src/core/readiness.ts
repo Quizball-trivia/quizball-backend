@@ -4,10 +4,11 @@ import { logger } from './logger.js';
  * Deploy readiness: work a new replica should finish before it takes traffic (Railway switches a deploy over once its
  * health check passes; the previous replicas serve until then). Liveness (/health) never waits on any of this.
  * A gate that never settles cannot hold a deploy back: past READINESS_CAP_MS of uptime the replica is ready anyway.
- * A normal boot needs 55 to 80 s, an overloaded machine took 145 s (2026-12-27). Must stay well below
+ * A normal boot needs 55 to 80 s. On an overloaded machine one list alone took 346 s (2026-12-29): with a cap of 200 s
+ * that server took players without it, and refused their searches for six minutes. Must stay well below
  * healthcheckTimeout in railway.json, which fails the deploy.
  */
-export const READINESS_CAP_MS = 200_000;
+export const READINESS_CAP_MS = 600_000;
 /** A list that could not be loaded at boot is asked for again this soon, while the replica still waits outside. Longer than FAILED_RETRY_MS of the lists. */
 export const BOOT_RETRY_MS = 6_000;
 
@@ -53,8 +54,18 @@ export function readinessState(uptimeMs: number): { ready: boolean; waiting: str
   return { ready: waiting.length === 0, waiting };
 }
 
+const backgroundLoads = new Map<string, () => boolean>();
+/** A heavy load players need not wait for, but the next server should. */
+export function registerBackgroundLoad(name: string, isDone: () => boolean): void {
+  backgroundLoads.set(name, isDone);
+}
+
+/** Everything a start loads is there. Not before the server has said what that is: 'boot' (main.ts) settles after the last gate is registered. */
+export const everythingLoaded = (): boolean => gates.has('boot') && readinessState(0).waiting.length === 0 && [...backgroundLoads.values()].every((isDone) => isDone());
+
 /** Tests only. */
 export function resetReadinessGates(): void {
   gates.clear();
+  backgroundLoads.clear();
   openedCold = false;
 }

@@ -17,17 +17,21 @@ const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgre
 vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 vi.mock('../../src/core/logger.js', () => ({ logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
-// The address as parsed (its host, not text that only looks like one), with nothing that could point elsewhere.
-const ADMIN_URL = (() => {
+// Local throwaway server only: accepts either a pre-migrated `quizball_room_test_*` database (used by `test:hq-db` in CI)
+// or `/postgres` on a local cluster (creates and drops its own `quizball_hqdays_test_*` database).
+const TARGET = (() => {
   const raw = process.env.HQ_DAYS_TEST_DB_URL;
   if (!raw) return undefined;
   const url = new URL(raw);
-  const local = url.protocol === 'postgresql:' && ['127.0.0.1', 'localhost'].includes(url.hostname) && /^\d+$/.test(url.port)
-    && url.pathname === '/postgres' && url.search === '' && url.hash === '';
-  if (!local) throw new Error('A local throwaway server is required');
-  return url.toString();
+  const localHost = url.protocol === 'postgresql:' && ['127.0.0.1', 'localhost'].includes(url.hostname) && /^\d+$/.test(url.port)
+    && url.search === '' && url.hash === '';
+  if (!localHost) throw new Error('A local throwaway server is required');
+  if (url.pathname === '/postgres') return { mode: 'admin' as const, url: url.toString(), dbName: `quizball_hqdays_test_${process.pid}_${randomBytes(4).toString('hex')}` };
+  if (/^\/quizball_room_test_[a-z0-9_]+$/.test(url.pathname)) return { mode: 'migrated' as const, url: url.toString(), dbName: url.pathname.slice(1) };
+  throw new Error('A local throwaway server is required');
 })();
-const DB_NAME = `quizball_hqdays_test_${process.pid}_${randomBytes(4).toString('hex')}`;
+const ADMIN_URL = TARGET?.url;
+const DB_NAME = TARGET?.dbName ?? '';
 const MIGRATIONS_DIR = join(__dirname, '../../supabase/migrations');
 const MINUTO = ['20261003120000_minuto.sql', '20261003120001_minuto_validate.sql', '20261003120002_minuto_swap_checks.sql'];
 
@@ -102,7 +106,7 @@ describe.skipIf(!ADMIN_URL)('Day Builder: Minuto on real Postgres', () => {
         let settled = false;
         running.then(() => { settled = true; }, () => { settled = true; });
         for (let i = 0; i < 100 && !settled && !waited; i++) {
-          const blocked = await admin`
+          const blocked = await (admin ?? db.sql)`
             SELECT 1 FROM pg_stat_activity WHERE datname = ${DB_NAME} AND wait_event_type = 'Lock' AND query LIKE '%harness.policies%FOR SHARE%'`;
           waited = blocked.length > 0;
           if (!waited) await new Promise((r) => setTimeout(r, 50));
@@ -123,22 +127,33 @@ describe.skipIf(!ADMIN_URL)('Day Builder: Minuto on real Postgres', () => {
   beforeAll(async () => {
     // The calendar is the invented 75 days from 2026-09-29: stored through 2026-12-12, twelve days after "today".
     vi.useFakeTimers({ now: new Date('2026-11-30T15:00:00Z'), toFake: ['Date'] });
-    admin = postgres(ADMIN_URL!, { max: 1, onnotice: () => {} });
-    await admin.unsafe(`CREATE DATABASE ${DB_NAME}`);
-    created = true;
-    const url = new URL(ADMIN_URL!);
-    url.pathname = `/${DB_NAME}`;
-    dbUrl = url.toString();
-    db.sql = postgres(url.toString(), { max: 4, onnotice: () => {}, connection: { check_function_bodies: 'off' } as never });
-    await db.sql.unsafe(STUBS);
-    const harness = readdirSync(MIGRATIONS_DIR).filter((f) => /^2026(112[5-9]|1130)\d+_harness_.*\.sql$/.test(f)).sort();
-    // As the release runner applies them: a file of online DDL (CONCURRENTLY) outside a transaction, one statement at a time.
-    const { classifyMigration } = await import('../../scripts/migration-safety.mjs' as string);
-    for (const f of [...MINUTO, ...harness]) {
-      const body = readFileSync(join(MIGRATIONS_DIR, f), 'utf8');
-      const { nonTransactional, statements } = classifyMigration(body) as { nonTransactional: boolean; statements: Array<{ sql: string }> };
-      if (nonTransactional) for (const st of statements) await db.sql.unsafe(st.sql);
-      else await db.sql.begin((tx) => tx.unsafe(body));
+    if (TARGET!.mode === 'migrated') {
+      dbUrl = TARGET!.url;
+      admin = postgres(dbUrl, { max: 1, onnotice: () => {} });
+      db.sql = postgres(dbUrl, { max: 4, onnotice: () => {} });
+      await db.sql`DELETE FROM harness.jobs WHERE day_round_id IN (SELECT id FROM harness.day_rounds WHERE game = 'minuto')`;
+      await db.sql`DELETE FROM harness.day_rounds WHERE game = 'minuto'`;
+      await db.sql`DELETE FROM harness.minuto_candidates`;
+      await db.sql`DELETE FROM minuto_days`;
+      await db.sql`DELETE FROM duel_pool WHERE game = 'minuto'`;
+    } else {
+      admin = postgres(ADMIN_URL!, { max: 1, onnotice: () => {} });
+      await admin.unsafe(`CREATE DATABASE ${DB_NAME}`);
+      created = true;
+      const url = new URL(ADMIN_URL!);
+      url.pathname = `/${DB_NAME}`;
+      dbUrl = url.toString();
+      db.sql = postgres(url.toString(), { max: 4, onnotice: () => {}, connection: { check_function_bodies: 'off' } as never });
+      await db.sql.unsafe(STUBS);
+      const harness = readdirSync(MIGRATIONS_DIR).filter((f) => /^2026(112[5-9]|1130)\d+_harness_.*\.sql$/.test(f)).sort();
+      // As the release runner applies them: a file of online DDL (CONCURRENTLY) outside a transaction, one statement at a time.
+      const { classifyMigration } = await import('../../scripts/migration-safety.mjs' as string);
+      for (const f of [...MINUTO, ...harness, '20261226100000_duel_rounds_from_days.sql']) {
+        const body = readFileSync(join(MIGRATIONS_DIR, f), 'utf8');
+        const { nonTransactional, statements } = classifyMigration(body) as { nonTransactional: boolean; statements: Array<{ sql: string }> };
+        if (nonTransactional) for (const st of statements) await db.sql.unsafe(st.sql);
+        else await db.sql.begin((tx) => tx.unsafe(body));
+      }
     }
     ({ dayBuilder } = await import('../../src/modules/harness/harness.days.js'));
     mod = await import('../../src/modules/harness/harness.days.minuto.js');
@@ -566,6 +581,32 @@ describe.skipIf(!ADMIN_URL)('Day Builder: Minuto on real Postgres', () => {
       await holder.end();
     }
     expect((await building!).built).toHaveLength(1);
+  }, 30_000);
+
+  it('a goal held back for a broken word stops no day', async () => {
+    await db.sql`DELETE FROM harness.jobs WHERE kind = 'round_plan' AND input->>'game' = 'minuto'`;
+    await db.sql`DELETE FROM harness.day_rounds WHERE game = 'minuto'`;
+    await db.sql`DELETE FROM harness.minuto_candidates`;
+    await policy('days.minuto.store', true);
+    const goals = [...Array.from({ length: 5 }, (_, k) => inventedGoal(9880 + k, 'easy')), ...Array.from({ length: 4 }, (_, k) => inventedGoal(9890 + k, 'medium')),
+      ...Array.from({ length: 2 }, (_, k) => inventedGoal(9896 + k, 'hard'))];
+    const { rows } = mod.parseCandidates({ game: 'minuto', items: goals.map((g) => candidateItem(g)) }, { minFame: 0 });
+    await db.sql.begin((tx) => mod.loadCandidates(tx as never, rows, { write: true }));
+    for (const g of goals) {
+      await db.sql`INSERT INTO harness.day_rounds (game, difficulty, subject, subject_key) VALUES ('minuto', ${g.tier}, ${g.scorer.name.en}, ${keyOf(g)})`;
+      await finish(keyOf(g), g);
+    }
+    // A Latin letter inside a Russian word.
+    await db.sql`UPDATE harness.day_rounds SET localized = jsonb_set(localized, '{home,ru}', ${db.sql.json('Лун\u0061рск')}) WHERE game = 'minuto' AND subject_key = ${keyOf(goals[0]!)}`;
+    const { built } = await dayBuilder.build('minuto', 'test');
+    expect(built).toHaveLength(1);
+    const [held] = await db.sql<Array<{ status: string; note: string | null }>>`SELECT status, note FROM harness.day_rounds WHERE game = 'minuto' AND subject_key = ${keyOf(goals[0]!)}`;
+    expect(held).toMatchObject({ status: 'ready', note: expect.stringContaining('not a word of the language') });
+    // No day can take it, so it is no easy goal on its way; allowed or corrected it is one again, whatever its note still says.
+    const now = async () => { const i = await mod.minutoInventory(db.sql as never); return [i.open.easy, i.held.easy]; };
+    expect(await now()).toEqual([0, 1]);
+    await db.sql`UPDATE harness.day_rounds SET localized = jsonb_set(localized, '{home,ru}', ${db.sql.json('Лунарск')}) WHERE game = 'minuto' AND subject_key = ${keyOf(goals[0]!)}`;
+    expect(await now()).toEqual([1, 0]);
   }, 30_000);
 
   it('plans again after dropping a round under the lock, so a stale substitution decision never costs a day', async () => {

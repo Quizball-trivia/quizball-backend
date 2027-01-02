@@ -8,11 +8,11 @@ import { firstOpenDay, judgeDays, loadDays, planDays, undoPlan, type Plan, type 
 import { namesOf, readWhole, wholeText } from './harness.doubts.items.js';
 import { changing, opening, putBackRows, untouched, type Kept, type RowKey } from './harness.doubts.record.js';
 import { BANK, dayOfItem, hasBegun, whyPerson, type Opinion } from './harness.doubts.words.js';
-import { copiesOf, lockBank, questionChecker, takeOffDoubted } from './harness.question-checker.js';
+import { calledFine, copiesOf, lockBank, questionChecker, takeOffDoubted } from './harness.question-checker.js';
 
 // What happens to an item two AIs call wrong (harness.doubts.ts), list by list: only the ways the games already had. A
 // question of the bank goes to the Question Repairer, one of a pool is switched off, a coming day is made again or gets another
-// list, and a board of Darts 501 goes on the list of its maker. Nothing is deleted.
+// list, and a board of Darts 501 goes to a person. Nothing is deleted.
 //
 // Four rules for all of them. One repair at a time over all servers (`lockRepairs`): what allows it is read under that lock,
 // in the transaction of the change (`mayRepair`). Every change is kept as harness.doubts.record.ts says, in that transaction.
@@ -28,7 +28,7 @@ export type Fix =
 /** `mark`: how `fix` stood when the row was read; a change written over another one would lose it. */
 export interface Check { id: string; game: string; shelf: string; item_id: string; item: string; words: string; round: number; round_at: Date; opinions: Opinion[]; fix: Fix | null; mark: string; decided_by: string | null }
 /** `fix`: as JSON. Left out: it stays. */
-export type Outcome = { state: 'fixed' | 'late' | 'person' | 'maker' | 'dropped' | 'wrong'; note: string; fix?: string | null };
+export type Outcome = { state: 'fixed' | 'late' | 'person' | 'dropped' | 'wrong'; note: string; fix?: string | null };
 export type Tell = (tx: Db, o: Outcome) => PromiseLike<unknown>;
 
 /** A pool that would be left with fewer than this is for a person: a game must not run dry. */
@@ -39,12 +39,7 @@ const MAKE_TRIES = 3;
 const MAKE_HOURS = 48;
 /** So long a puzzle that is on somebody's day today is waited for. */
 const PUZZLE_DAYS = 7;
-/** How many days before its own a board has to be right: after that a person looks at it. */
-export const MAKER_DAYS = 3;
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-
-/** Pure: whether the program that makes a board corrects it: its numbers are counted outside HQ, from the football database. */
-export const hasMaker = (game: string, shelf: string): boolean => shelf === 'days' && game === 'darts501';
 
 /** Pure: names both of the last round gave, as the first of them wrote them. */
 export function agreed(opinions: readonly Opinion[], round: number, key: 'out' | 'add'): string[] {
@@ -61,8 +56,9 @@ export function dayTrouble(day: string, now: Date): Outcome | null {
   if (hasBegun(day, now)) return { state: 'late', note: day < today(now) ? 'Its day was played before it could be settled, so it stays as it was.' : 'Its day is being played, so it stays as it is.' };
   return day < firstOpenDay(now) ? { state: 'person', note: 'It is asked tomorrow, and no program changes the days of today and tomorrow. It can only be changed by hand before midnight.' } : null;
 }
-/** Pure. */
-export const tooLateForMaker = (day: string, now: Date): boolean => Date.parse(day) - Date.parse(today(now)) < MAKER_DAYS * 86_400_000;
+
+/** In the transaction from outside, or in one of its own. */
+export const within = <T>(outer: Db | undefined, work: (tx: Db) => Promise<T>): Promise<T> => (outer ? work(outer) : sql.begin((t) => work(t as unknown as Db)) as Promise<T>);
 
 /** One repair at a time over all servers; what is put back takes its turn with them. Before every other lock. */
 export async function lockRepairs(tx: Db): Promise<void> {
@@ -76,6 +72,8 @@ async function dayStop(tx: Db, game: string, day: string, now: Date | undefined)
   const trouble = dayTrouble(day, now ?? new Date());
   if (trouble) return trouble;
   await tx.unsafe(`SELECT 1 FROM ${daysTable(game)} WHERE day = $1::date FOR UPDATE`, [day]);
+  // It keeps no runs of its own, and nobody can open a day of it before its date.
+  if (game === 'card-detective') return null;
   const [run] = await tx.unsafe(`SELECT 1 FROM ${game.replaceAll('-', '_')}_runs WHERE day = $1::date LIMIT 1`, [day]);
   return run ? { state: 'late', note: 'Somebody has played its day already, so it stays as it is.' } : null;
 }
@@ -98,11 +96,15 @@ async function mayRepair(tx: Db, c: Check): Promise<Outcome | 'not now' | null> 
     const [{ n }] = await tx<[{ n: number }]>`SELECT count(*)::int AS n FROM harness.doubt_checks WHERE repaired_at > clock_timestamp() - interval '24 hours'`;
     if (n >= FIXED_PER_DAY) return 'not now';
     const day = dayOfItem(c.shelf, c.item_id);
+    // Good marks from other shelves are honoured only while hurt.auto is ON (OFF preserves exact main behavior).
+    const [hurtOn] = await tx<Array<{ on: boolean }>>`SELECT value = 'true'::jsonb AS on FROM harness.policies WHERE key = 'hurt.auto' FOR SHARE`;
+    // A bank question goes off with its copies, so a Good mark on any of them counts when hurt.auto is ON.
+    const fine = hurtOn?.on === true && BANK.includes(c.shelf) && ID.test(c.item_id) && (await calledFine(tx, [c.item_id])).size > 0;
     // The days of all games are named alike; an item of a list has one id wherever it was marked.
     const [good] = await tx`
       SELECT 1 FROM harness.content_marks WHERE shelf = ${c.shelf} AND mark = 'good' AND CASE WHEN ${day} = '' THEN item_id = ${c.item_id} ELSE game = ${c.game} AND left(item_id, 10) = ${day} END
       UNION ALL SELECT 1 FROM harness.doubt_checks WHERE game = ${c.game} AND shelf = ${c.shelf} AND item_id = ${c.item_id} AND state = 'fine' AND decided_by IS NOT NULL AND words = ${c.words} LIMIT 1`;
-    if (good) return { state: 'person', note: 'Somebody of the team said before that it is good as it reads.' };
+    if (fine || good) return { state: 'person', note: 'Somebody of the team said before that it is good as it reads.' };
   }
   const whole = await readWhole(tx, c.game, c.shelf, c.item_id);
   return whole && wholeText(whole) === c.item ? null : CHANGED;
@@ -300,19 +302,17 @@ async function makeAgain(c: Check, day: string, now: Date | undefined, tell: Tel
   return stop ? save(stop) : wait(null, fix.tries + 1);
 }
 
-/** Does what follows for one item both call wrong, and writes it down with it. Null: not now. */
-export async function carryOut(c: Check, now: Date | undefined, tell: Tell): Promise<Outcome | null> {
+/** Does what follows for one item both call wrong, and writes it down with it. Null: not now. `outer`: in a transaction from outside, which holds `lockRepairs` and calls `forgetRepairs` when it is over; a day takes minutes, so it is left to the next round. */
+export async function carryOut(c: Check, now: Date | undefined, tell: Tell, outer?: Db): Promise<Outcome | null> {
   const day = dayOfItem(c.shelf, c.item_id);
   const at = now ?? new Date();
   const person = whyPerson(c.game, c.shelf);
   const early: Outcome | null = (day ? dayTrouble(day, at) : null)
-    ?? (hasMaker(c.game, c.shelf) && !tooLateForMaker(day, at) ? { state: 'maker', note: 'On the list of the Darts maker: it corrects the numbers in the football database and makes the board again.' } : null)
     ?? (person ? { state: 'person', note: person } : null);
-  if (early) return (await writeDown(sql, c, early, tell)) ? early : null;
-  if (c.shelf === 'days' && (c.game !== 'shared-player' || c.fix?.way === 'making')) return makeAgain(c, day, now, tell);
+  if (early) return (await writeDown(outer ?? sql, c, early, tell)) ? early : null;
+  if (c.shelf === 'days' && (c.game !== 'shared-player' || c.fix?.way === 'making')) return outer ? null : makeAgain(c, day, now, tell);
 
-  const done = await sql.begin(async (t): Promise<Outcome | 'the day' | null> => {
-    const tx = t as unknown as Db;
+  const done = await within(outer, async (tx): Promise<Outcome | 'the day' | null> => {
     await lockRepairs(tx);
     const bank = BANK.includes(c.shelf);
     if (bank) await lockBank(tx);
@@ -329,18 +329,19 @@ export async function carryOut(c: Check, now: Date | undefined, tell: Tell): Pro
     const o = did.rows ? { ...did.o, fix: `{"way":"${did.way}","rows":${did.rows}}` } : did.o;
     if (!(await writeDown(tx, c, o, tell))) throw new Error('The check was settled meanwhile');
     return o;
-  }) as Outcome | 'the day' | null;
-  if (done === 'the day') return makeAgain(c, day, now, tell);
-  if (done?.state === 'fixed') forget();
+  });
+  if (done === 'the day') return outer ? null : makeAgain(c, day, now, tell);
+  if (done?.state === 'fixed' && !outer) forgetRepairs();
   return done;
 }
-const forget = () => { answerAdds.forget(); questionChecker.forget(); };
+/** What this server keeps of right answers and questions is read again. */
+export const forgetRepairs = (): void => { answerAdds.forget(); questionChecker.forget(); };
 
 /**
  * Puts everything back as it was before the repair, or nothing: a row changed since, a day that is near or was played, stop it
  * with a sentence for a person. `done`: what is written down with it, in the same transaction.
  */
-export async function undoFix(c: Check, by: string, now: Date | undefined, done: (tx: Db) => Promise<void>): Promise<void> {
+export async function undoFix(c: Check, by: string, now: Date | undefined, done: (tx: Db) => Promise<void>, outer?: Db): Promise<void> {
   const { fix } = c;
   if (!fix || fix.way === 'making') throw new ConflictError('Nothing of it can be put back.');
   const day = dayOfItem(c.shelf, c.item_id);
@@ -351,6 +352,7 @@ export async function undoFix(c: Check, by: string, now: Date | undefined, done:
     if (stop) throw new ConflictError(stop.note);
   };
   if (fix.way === 'day') {
+    if (outer) throw new ConflictError('A day that was made again is put back on the page of the Doubt Checker.');
     const [o] = await undoPlan(fix.game, fix.plan, true, now, {
       first: lockRepairs,
       guard: async (tx) => { await mine(tx); await untouched(tx, fix.rows); return null; },
@@ -359,8 +361,7 @@ export async function undoFix(c: Check, by: string, now: Date | undefined, done:
     if (!o?.done) throw new ConflictError(`The old day cannot come back: ${o?.why ?? 'nothing is kept of it'}.`);
     return;
   }
-  await sql.begin(async (t) => {
-    const tx = t as unknown as Db;
+  await within(outer, async (tx) => {
     await lockRepairs(tx);
     if (fix.way === 'bank') await lockBank(tx);
     if (fix.way === 'answers') await tx`SELECT pg_advisory_xact_lock(hashtext('harness_answer_adds'))`;
@@ -368,10 +369,10 @@ export async function undoFix(c: Check, by: string, now: Date | undefined, done:
     await tx`SELECT set_config('quizball.content_actor', ${by.slice(0, 120)}, true), set_config('quizball.content_reason', 'Put back after the Doubt Checker took it out', true)`;
     if (fix.way === 'bank') {
       await untouched(tx, fix.rows);
-      await questionChecker.putBackIn(tx, fix.rows[0]!.key[0]!, by);
+      await questionChecker.putBackIn(tx, fix.rows[0]!.key[0]!, by, true);
       await untouched(tx, fix.rows, 'before');
     } else await putBackRows(tx, c.id, fix.rows);
     await done(tx);
   });
-  forget();
+  if (!outer) forgetRepairs();
 }

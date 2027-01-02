@@ -13,7 +13,13 @@ import { RoomError } from '../../modules/room/room.types.js';
 import { createZoneBotUser, deleteZoneBotUser, startZoneMatchBot } from '../../modules/room/games/zone-match/zone-match.bot.js';
 import { loadSeatCards } from '../../modules/room/games/zone-match/zone-match.seat-cards.js';
 import { admitZoneMatchTx, zoneRankedOn, ZONE_RANK_KEY } from '../../modules/room/games/zone-match/zone-match.rank.js';
-import { bindZoneBotTx, releaseZoneBot, reserveZoneBot } from '../../modules/room/games/zone-match/zone-match.roster.js';
+import { bindZoneBotTx, releaseZoneBot, reservePartnerZoneBot, reserveZoneBot } from '../../modules/room/games/zone-match/zone-match.roster.js';
+import { isPartnerRankedPool, rankedPoolForUser } from '../../modules/partners/games/ranked/ranked-pool.js';
+import { PARTNER_SAME_OPPONENT_DAILY_CAP } from '../../modules/partners/games/ranked/ranked-policy.js';
+import {
+  attachPartnerRankedEntriesInTx, checkPartnerRankedAdmission, countPartnerMatchesBetweenToday, partnerRankedEngine, releasePartnerRankedSearch, reservePartnerRankedPlay,
+} from '../../modules/partners/games/ranked/ranked-entries.js';
+import { PartnerError } from '../../modules/partners/partner-errors.js';
 import { nextPair, skillAtElo } from '../../modules/matchmaking/opponent-pick.js';
 import { acquireLock, releaseLock, startLockHeartbeat } from '../locks.js';
 import { toCapable } from '../client-games.js';
@@ -30,6 +36,9 @@ import { userSessionGuardService } from './user-session-guard.service.js';
  * server practice bot instead. Both outcomes start an ordinary zone-match room: the queue mints a synthetic lobby
  * (ranked 1.0's reservation-anchor trick), so the room runtime, the web handoff and the reconnect pointer all work
  * unchanged. No RP: the beta queue never touches live ranked.
+ *
+ * A partner's players (Freecroco) search in a queue of their own (`pool`): they only ever meet each other or a bot,
+ * each search holds a play reserved from the day's quota, and their matches are worth the partner's points, no Elo.
  */
 
 const QUEUE_KEY = 'zone_match:mm:queue';
@@ -48,7 +57,11 @@ const LOCK_TTL_MS = 12_000;
 const SEARCH_TTL_SEC = 180;
 const MAX_SEARCH_AGE_MS = SEARCH_TTL_SEC * 1_000;
 const MATCH_SCAN_LIMIT = 50;
+/** A rematch's searches live only while its match is being started. */
+const REMATCH_SEARCH_TTL_SEC = 30;
 const FALLBACK_TIMER_KIND = 'zone_match_matchmaking_fallback' as const;
+const PARTNER_TIMER_KIND = 'partner_kick_off_fallback' as const;
+const timerKind = (partner: boolean) => (partner ? PARTNER_TIMER_KIND : FALLBACK_TIMER_KIND);
 
 interface QueuedZoneSearch {
   searchId: string;
@@ -62,20 +75,27 @@ interface QueuedZoneSearch {
   socketId?: string;
   /** When this server received its start (an older screen's '*' cancel removes only searches started before it). */
   receivedAt?: number;
+  /** The partner queue it stands in, and the play reserved for it; absent on every Quizball search. */
+  pool?: string;
+  playId?: string;
 }
 
 /** What a start knows about itself: the screen's attempt id (if it sent one) and when this server received it. */
 /** `resume`: a reloaded page starts by itself, nobody pressed play. It never takes the player out of a waiting room. */
 export interface ZoneSearchStart { attemptId?: string; receivedAt: number; resume?: boolean }
 
+const queueKey = (pool?: string) => (pool ? `${QUEUE_KEY}:${pool}` : QUEUE_KEY);
 const searchKey = (searchId: string) => `${SEARCH_PREFIX}${searchId}`;
 const searchExpiresAt = (search: QueuedZoneSearch) => search.queuedAt + MAX_SEARCH_AGE_MS;
 const isSearchExpired = (search: QueuedZoneSearch, now = Date.now()) => now >= searchExpiresAt(search);
 
+const PARTNER_FALLBACK_MS = [10_000, 12_000] as const;
+
 /** When this search gives up on humans: 10–20 s drawn per search (1 s under the test harness). */
-function nextFallbackAt(search: Pick<QueuedZoneSearch, 'queuedAt'>, now = Date.now()): number {
+function nextFallbackAt(search: Pick<QueuedZoneSearch, 'queuedAt' | 'pool'>, now = Date.now()): number {
   // Ranked (Season 3): the shared search rule — people only for the first window, then the bot after a further random wait.
-  const [min, max] = zoneRankedOn()
+  // A partner's players were promised an opponent after about 10 seconds.
+  const [min, max] = search.pool ? PARTNER_FALLBACK_MS : zoneRankedOn()
     ? [config.ONLINE_HUMAN_ONLY_MS, config.ONLINE_HUMAN_ONLY_MS + config.ONLINE_BOT_JOIN_MAX_MS]
     : [config.ZONE_MATCH_BOT_FALLBACK_MIN_MS, config.ZONE_MATCH_BOT_FALLBACK_MAX_MS];
   const span = Math.max(0, max - min);
@@ -83,15 +103,16 @@ function nextFallbackAt(search: Pick<QueuedZoneSearch, 'queuedAt'>, now = Date.n
   return Math.min(search.queuedAt + MAX_SEARCH_AGE_MS, now + harnessDelayMs(delay, 1_000));
 }
 
-async function withMatchmakingLock<T>(callback: () => Promise<T>): Promise<T | null> {
-  const lock = await acquireLock(LOCK_KEY, LOCK_TTL_MS);
+async function withMatchmakingLock<T>(callback: () => Promise<T>, pool?: string): Promise<T | null> {
+  const key = pool ? `${LOCK_KEY}:${pool}` : LOCK_KEY;
+  const lock = await acquireLock(key, LOCK_TTL_MS);
   if (!lock.acquired || !lock.token) return null;
-  const heartbeat = startLockHeartbeat(LOCK_KEY, lock.token, LOCK_TTL_MS);
+  const heartbeat = startLockHeartbeat(key, lock.token, LOCK_TTL_MS);
   try {
     return await callback();
   } finally {
     heartbeat.stop();
-    await releaseLock(LOCK_KEY, lock.token).catch(() => {});
+    await releaseLock(key, lock.token).catch(() => {});
   }
 }
 
@@ -128,6 +149,9 @@ redis.call('ZADD', KEYS[3], tonumber(ARGV[5]), ARGV[4])
 return 1
 `;
 
+/** Takes the user's mapping away only while it names this search. */
+const UNMAP_SEARCH_SCRIPT = `if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then return redis.call('HDEL', KEYS[1], ARGV[1]) end return 0`;
+
 type WriteOutcome = 'written' | 'gone' | 'cancelled';
 
 async function writeSearch(search: QueuedZoneSearch, mode: 'new' | 'rewrite', receivedAt?: number): Promise<WriteOutcome> {
@@ -136,7 +160,7 @@ async function writeSearch(search: QueuedZoneSearch, mode: 'new' | 'rewrite', re
   const remainingMs = searchExpiresAt(search) - Date.now();
   if (remainingMs <= 0) throw new Error('ZONE_SEARCH_EXPIRED');
   const result = await redis.eval(WRITE_SEARCH_SCRIPT, {
-    keys: [searchKey(search.searchId), USER_MAP_KEY, QUEUE_KEY, `${FENCE_PREFIX}${search.userId}`, `${FENCE_ALL_PREFIX}${search.userId}`],
+    keys: [searchKey(search.searchId), USER_MAP_KEY, queueKey(search.pool), `${FENCE_PREFIX}${search.userId}`, `${FENCE_ALL_PREFIX}${search.userId}`],
     arguments: [
       JSON.stringify(search), String(Math.max(1, Math.ceil(remainingMs / 1_000))), search.userId, search.searchId, String(search.queuedAt),
       mode, search.attemptId ?? '', receivedAt === undefined ? '' : String(receivedAt),
@@ -164,12 +188,19 @@ async function fenceAttempt(userId: string, attemptId: string): Promise<void> {
 async function removeSearch(search: QueuedZoneSearch): Promise<void> {
   const redis = getRedisClient();
   if (!redis?.isOpen) return;
-  await redis.multi()
-    .zRem(QUEUE_KEY, search.searchId)
-    .hDel(USER_MAP_KEY, search.userId)
-    .del(searchKey(search.searchId))
-    .exec();
-  await cancelRealtimeTimer(FALLBACK_TIMER_KIND, search.searchId);
+  const gone = redis.multi().zRem(queueKey(search.pool), search.searchId).del(searchKey(search.searchId));
+  if (!search.pool) gone.hDel(USER_MAP_KEY, search.userId);
+  await gone.exec();
+  // A partner's search that a newer one replaced leaves the player marked as searching for that one.
+  if (search.pool) await redis.eval(UNMAP_SEARCH_SCRIPT, { keys: [USER_MAP_KEY], arguments: [search.userId, search.searchId] });
+  await cancelRealtimeTimer(timerKind(Boolean(search.pool)), search.searchId);
+}
+
+/** A partner search that ended without a match: its play goes back (nobody was shown). If this fails, the reconciler does it. */
+async function returnPlay(search: Pick<QueuedZoneSearch, 'userId' | 'playId' | 'searchId'>, reason: string, recordGone = false): Promise<void> {
+  if (!search.playId && !recordGone) return;
+  await releasePartnerRankedSearch(search.userId, reason, search.playId, { engine: 'kick_off', searchId: search.searchId })
+    .catch((error) => logger.warn({ err: error, userId: search.userId, reason }, 'Partner play not returned here; the reconciler returns it'));
 }
 
 const queueOpen = isKickOffQueueOpen;
@@ -188,18 +219,20 @@ const searchingPayload = (search: QueuedZoneSearch, attemptId: string | undefine
 
 async function expireSearch(io: QuizballServer, search: QueuedZoneSearch): Promise<void> {
   await removeSearch(search);
+  await returnPlay(search, 'search_ended');
   emitSearchState(io, search.userId, { state: 'idle', searchId: search.searchId });
   await userSessionGuardService.emitState(io, search.userId).catch(() => {});
 }
 
-async function listSearches(io: QuizballServer): Promise<QueuedZoneSearch[]> {
+async function listSearches(io: QuizballServer, pool?: string): Promise<QueuedZoneSearch[]> {
   const redis = getRedisClient();
   if (!redis?.isOpen) return [];
-  const ids = await redis.zRange(QUEUE_KEY, 0, MATCH_SCAN_LIMIT - 1);
+  const ids = await redis.zRange(queueKey(pool), 0, MATCH_SCAN_LIMIT - 1);
   const searches = await Promise.all(ids.map(readSearch));
-  const valid = searches.filter((entry): entry is QueuedZoneSearch => entry !== null);
+  // (Never a search of another queue, whatever a queue's list says.)
+  const valid = searches.filter((entry): entry is QueuedZoneSearch => entry !== null && entry.pool === pool);
   const staleIds = ids.filter((id) => !valid.some((entry) => entry.searchId === id));
-  if (staleIds.length > 0) await redis.zRem(QUEUE_KEY, staleIds);
+  if (staleIds.length > 0) await redis.zRem(queueKey(pool), staleIds);
   const live: QueuedZoneSearch[] = [];
   for (const search of valid) {
     if (isSearchExpired(search)) await expireSearch(io, search);
@@ -213,7 +246,7 @@ async function listSearches(io: QuizballServer): Promise<QueuedZoneSearch[]> {
  * the mapping only while it still names this search (a newer search keeps its own) — and its screens hear idle. False
  * when the player's session was busy (the caller tries again shortly).
  */
-async function forgetSearch(io: QuizballServer, searchId: string, owner: string | null): Promise<boolean> {
+async function forgetSearch(io: QuizballServer, searchId: string, owner: string | null, partner = false): Promise<boolean> {
   const redis = getRedisClient();
   if (redis?.isOpen) {
     await redis.zRem(QUEUE_KEY, searchId);
@@ -225,8 +258,10 @@ async function forgetSearch(io: QuizballServer, searchId: string, owner: string 
       if (cleaned === null) return false;
     }
   }
-  await cancelRealtimeTimer(FALLBACK_TIMER_KIND, searchId);
-  if (owner) {
+  await cancelRealtimeTimer(timerKind(partner), searchId);
+  if (owner && partner) await returnPlay({ userId: owner, searchId, playId: undefined }, 'search_expired', true);
+  // (Gone because it just became a match: the screen was told that.)
+  if (owner && !(partner && await matchedFor(owner, searchId, undefined))) {
     emitSearchState(io, owner, { state: 'idle', searchId });
     await userSessionGuardService.emitState(io, owner).catch(() => {});
   }
@@ -240,12 +275,8 @@ async function rearmFallback(search: QueuedZoneSearch): Promise<void> {
 }
 
 async function scheduleFallback(search: QueuedZoneSearch): Promise<void> {
-  await scheduleRealtimeTimer(
-    FALLBACK_TIMER_KIND,
-    search.searchId,
-    new Date(search.fallbackAt),
-    { kind: FALLBACK_TIMER_KIND, searchId: search.searchId, userId: search.userId },
-  );
+  const kind = timerKind(Boolean(search.pool));
+  await scheduleRealtimeTimer(kind, search.searchId, new Date(search.fallbackAt), { kind, searchId: search.searchId, userId: search.userId });
 }
 
 /** The tab can play a queue match (zone_match@2) / can draw the ban-only category draft (zone_match@6). */
@@ -281,13 +312,16 @@ async function runDeliveries(deliveries: readonly Delivery[]): Promise<void> {
   for (const deliver of deliveries) await deliver().catch((error) => logger.warn({ error }, 'Zone queue match delivery hiccup (resync repairs)'));
 }
 
+/** A rematch names its computer player (never another one in their place) and hears which match it became. */
+interface RematchStart { botUserId: string | null; onMatch: (matchId: string) => void }
+
 /**
  * The queue's match start: both participants reserved under their session locks, the searches re-read (a cancel, a
  * disconnect or another flow may have removed one since the sweep listed it), then a synthetic lobby (every player a
  * ready member) + the ordinary room-from-lobby path. The announcement is returned, to run after the locks: a slow
  * broadcast must not hold the queue.
  */
-async function startQueueMatch(io: QuizballServer, searches: QueuedZoneSearch[], withBot: boolean): Promise<Delivery | null> {
+async function startQueueMatch(io: QuizballServer, searches: QueuedZoneSearch[], withBot: boolean, rematch: RematchStart | null = null): Promise<Delivery | null> {
   const started = await userSessionGuardService.withUserSessionLocks(searches.map((s) => s.userId), async (): Promise<Delivery | null> => {
     let draft = true;
     let items = true;
@@ -310,6 +344,23 @@ async function startQueueMatch(io: QuizballServer, searches: QueuedZoneSearch[],
       items &&= capability.items;
     }
     const [first, second] = searches;
+    const pool = first.pool;
+    if (pool) {
+      // The partner went back to its old game while they waited.
+      const at = pool.lastIndexOf('-');
+      if ((await partnerRankedEngine({ slug: pool.slice(0, at), environment: pool.slice(at + 1) })) !== 'kick_off') {
+        for (const search of searches) await expireSearch(io, search);
+        return null;
+      }
+      // Every player still holds a started play, is not blocked and has a live partner session.
+      const admission = await checkPartnerRankedAdmission(searches.map((s) => s.userId));
+      if (!admission.ok) {
+        logger.info({ userId: admission.userId, reason: admission.reason }, 'Partner search not admitted to a match');
+        const refused = searches.find((s) => s.userId === admission.userId);
+        if (refused) await expireSearch(io, refused);
+        return null;
+      }
+    }
     let lobbyId: string | null = null;
     let effects: Awaited<ReturnType<typeof roomService.createFromLobby>> | null = null;
     let botUserId: string | null = null;
@@ -325,21 +376,26 @@ async function startQueueMatch(io: QuizballServer, searches: QueuedZoneSearch[],
           );
       lobbyId = lobby.id;
       if (withBot) await lobbiesRepo.addMember(lobby.id, first.userId, true);
-      const roster = withBot && zoneRankedOn() ? await reserveZoneBot(first.userId, lobby.id) : null;
+      const roster = !withBot ? null
+        : pool ? await reservePartnerZoneBot(first.userId, lobby.id)
+          : zoneRankedOn() ? await reserveZoneBot(first.userId, lobby.id, rematch?.botUserId ?? undefined) : null;
+      if (withBot && rematch && !roster) throw new Error('ZONE_REMATCH_RIVAL_GONE');
       botUserId = roster?.userId ?? (withBot ? await createZoneBotUser() : null);
       const players = [
         ...searches.map((s) => ({ userId: s.userId, isGuest: s.isGuest })),
-        ...(botUserId ? [{ userId: botUserId, isGuest: false, isBot: true, ...(roster ? { elo: roster.elo, skill: skillAtElo(roster.strength) } : {}) }] : []),
+        ...(botUserId ? [{ userId: botUserId, isGuest: false, isBot: true, ...(roster && !pool ? { elo: roster.elo, skill: skillAtElo(roster.strength) } : {}) }] : []),
       ];
       effects = await roomService.createFromLobby({
-        lobbyId: lobby.id, game: 'zone_match', options: null, players, origin: 'queue',
+        lobbyId: lobby.id, game: 'zone_match', options: null, players, origin: 'queue', ...(pool ? { partnerPool: pool } : {}),
         // The draft only when every searcher's screen can draw it; otherwise today's random deal (version 2). Season 3
         // items (version 7: celebrations and tifos) only when every searcher's screens draw them too.
         maxVersion: draft ? (items ? ZONE_MATCH_ITEMS_VERSION : ZONE_MATCH_DRAFT_VERSION) : ZONE_MATCH_PAID_VERSION,
         // Season 3 rank layer: the rated admission is written with the match (nothing unless Quiz Match's ranked switch is on).
         onCreatedTx: async (tx, matchId) => {
           if (roster) await bindZoneBotTx(tx, roster.userId, lobby.id, matchId);
-          await admitZoneMatchTx(tx, matchId, players);
+          // A partner's match takes its players' plays instead of a rated admission: no Elo, coins or streak follow from it.
+          if (pool) await attachPartnerRankedEntriesInTx(tx, { matchId, lobbyId: lobby.id, userIds: searches.map((s) => s.userId), searchIds: searches.map((s) => s.searchId), engine: 'kick_off' });
+          else await admitZoneMatchTx(tx, matchId, players);
         },
       });
     } catch (error) {
@@ -381,7 +437,8 @@ async function startQueueMatch(io: QuizballServer, searches: QueuedZoneSearch[],
     for (const search of searches) {
       await removeSearch(search).catch((error) => logger.warn({ error, matchId: match.matchId }, 'Zone queue search cleanup hiccup (its TTL covers it)'));
     }
-    logger.info({ matchId: match.matchId, users: searches.map((s) => s.userId), vsBot: withBot, engineVersion: match.engineVersion }, 'Zone queue match started');
+    rematch?.onMatch(match.matchId);
+    logger.info({ matchId: match.matchId, rematch: rematch !== null, users: searches.map((s) => s.userId), vsBot: withBot, engineVersion: match.engineVersion }, 'Zone queue match started');
     return async () => {
       if (botUserId) startZoneMatchBot(io, match.matchId, botUserId);
       // Only to tabs that can draw this match; each screen also checks the search id is its own. Never says whether
@@ -398,15 +455,29 @@ async function startQueueMatch(io: QuizballServer, searches: QueuedZoneSearch[],
   return started ?? null;
 }
 
+/** Two players of a partner meet only so often a day; a pair at its limit is passed over and each gets somebody else. */
+const PARTNER_PAIR_CHECKS = 30;
+async function partnerPair(searches: readonly QueuedZoneSearch[]): Promise<QueuedZoneSearch[] | null> {
+  let checks = 0;
+  for (const [i, first] of searches.entries()) {
+    for (const second of searches.slice(i + 1)) {
+      if (checks++ >= PARTNER_PAIR_CHECKS) return null;
+      if (await countPartnerMatchesBetweenToday(first.userId, second.userId) < PARTNER_SAME_OPPONENT_DAILY_CAP) return [first, second];
+    }
+  }
+  return null;
+}
+
 /** Pairs the oldest search with the one closest to it in Elo while two are queued. Returns false when the lock was busy. */
-async function runHumanPairSweep(io: QuizballServer): Promise<boolean> {
+async function runHumanPairSweep(io: QuizballServer, pool?: string): Promise<boolean> {
   // The global lock covers one pairing at a time; each match is announced as soon as it exists (its ready gate runs).
   for (let i = 0; i < 5; i += 1) {
     let delivery: Delivery | null = null;
     const locked = await withMatchmakingLock(async () => {
-      const pair = await nextPair(await listSearches(io), ZONE_RANK_KEY);
+      const waiting = await listSearches(io, pool);
+      const pair = pool ? await partnerPair(waiting) : await nextPair(waiting, ZONE_RANK_KEY);
       if (pair) delivery = await startQueueMatch(io, pair, false);
-    });
+    }, pool);
     if (locked === null) return i > 0;
     if (!delivery) return true;
     await runDeliveries([delivery]);
@@ -414,7 +485,78 @@ async function runHumanPairSweep(io: QuizballServer): Promise<boolean> {
   return true;
 }
 
+/** The match a search (or its start attempt) became a moment ago, if it did. */
+async function matchedFor(userId: string, searchId: string | null, attemptId: string | undefined): Promise<ZoneMatchSearchStatePayload | null> {
+  const raw = await getRedisClient()?.get(`${MATCHED_PREFIX}${userId}`);
+  if (!raw) return null;
+  try {
+    const matched = JSON.parse(raw) as { searchId: string; attemptId: string | null; matchId: string; lobbyId: string | null };
+    if (matched.searchId !== searchId && (!attemptId || matched.attemptId !== attemptId)) return null;
+    return { state: 'matched', searchId: matched.searchId, ...(attemptId ? { attemptId } : {}), matchId: matched.matchId, ...(matched.lobbyId ? { lobbyId: matched.lobbyId } : {}) };
+  } catch {
+    return null;
+  }
+}
+
+/** A player of a rematch: the tab they asked from is the one the match is started for. */
+export interface RematchPlayer { userId: string; isGuest: boolean; socketId: string }
+
+/**
+ * The same two again, both having asked: an ordinary queue match (rated, announced and cleaned up like any other) whose
+ * searches exist only for the moment it takes to start it, and never stand in the queue. Null when one of them can't
+ * play now (gone, in another match, searching again).
+ */
+async function startRematch(io: QuizballServer, players: RematchPlayer[], botUserId: string | null): Promise<string | null> {
+  const redis = getRedisClient();
+  if (!redis?.isOpen || !queueOpen()) return null;
+  let matchId: string | null = null;
+  let delivery: Delivery | null = null;
+  const searches: QueuedZoneSearch[] = [];
+  try {
+    await withMatchmakingLock(async () => {
+      for (const player of players) {
+        const ready = await userSessionGuardService.withUserSessionLock(player.userId, async () => {
+          const existing = await redis.hGet(USER_MAP_KEY, player.userId);
+          if (existing && (await readSearch(existing))) return false;
+          const prepared = await userSessionGuardService.prepareForQueueJoin(io, player.userId, 'zone', { explicitJoin: true, preserveWaitingLobbies: false });
+          if (!prepared.ok) return false;
+          const now = Date.now();
+          const search: QueuedZoneSearch = { searchId: randomUUID(), ...player, queuedAt: now, fallbackAt: now, receivedAt: now };
+          // (Noted first: a write that failed halfway is cleaned up too.)
+          searches.push(search);
+          await redis.multi().set(searchKey(search.searchId), JSON.stringify(search), { EX: REMATCH_SEARCH_TTL_SEC }).hSet(USER_MAP_KEY, player.userId, search.searchId).exec();
+          return true;
+        }, { waitMs: 1_200 });
+        if (!ready) return;
+      }
+      delivery = await startQueueMatch(io, searches, botUserId !== null, { botUserId, onMatch: (id) => { matchId = id; } });
+    });
+  } finally {
+    // Nothing started, or something failed on the way: the players are free again. By the map, which has no lifetime of
+    // its own (a search that started the match, or that something else replaced, is no longer in it).
+    if (!matchId) {
+      for (const search of searches) {
+        // Under the session's lock: a new search started meanwhile must keep its own entry. (Never got the lock: the
+        // entry stops counting when its search runs out, see the session guard's liveZoneSearchId.)
+        const tidy = () => userSessionGuardService.withUserSessionLock(search.userId, async () => {
+          if ((await redis.hGet(USER_MAP_KEY, search.userId)) === search.searchId) await expireSearch(io, search);
+          return true;
+        }, { waitMs: 1_200 });
+        try {
+          if (!(await tidy())) await tidy();
+        } catch (error) {
+          logger.warn({ error, userId: search.userId }, 'Kickoff rematch search cleanup failed');
+        }
+      }
+    }
+  }
+  if (delivery) await runDeliveries([delivery]);
+  return matchId;
+}
+
 export const zoneMatchMatchmakingService = {
+  startRematch,
+
   /** What this server's queue deals: 7 (Season 3 cosmetics) only with the Season 3 items switch on. */
   queueInfo(): { versions: number[] } {
     return { versions: [ZONE_MATCH_PAID_VERSION, ZONE_MATCH_DRAFT_VERSION, ...(isSeason3ItemsEnabled() ? [ZONE_MATCH_ITEMS_VERSION] : [])] };
@@ -447,6 +589,15 @@ export const zoneMatchMatchmakingService = {
       socket.emit('error', { code: 'ZONE_QUEUE_UNAVAILABLE', message: 'Matchmaking is temporarily unavailable' });
       return;
     }
+    // A partner's player never stands in Quizball's queue, and only plays Kick Off once the partner's switch is on.
+    const { partner } = socket.data;
+    const home = rankedPoolForUser(socket.data.user);
+    const pool = home !== null && isPartnerRankedPool(home) ? home : undefined;
+    if (home === null || Boolean(partner) !== Boolean(pool) || (partner && (await partnerRankedEngine(partner)) !== 'kick_off')) {
+      socket.emit('error', { code: 'ZONE_QUEUE_UNAVAILABLE', message: 'Kick Off is not available right now' });
+      return;
+    }
+    const idle = () => socket.emit('zone:search_state', { state: 'idle', searchId: null, ...(attemptId ? { attemptId } : {}) });
     // Answers go to this tab only: other tabs did not ask (and a screen there checks the ids it holds anyway).
     const transitioned = await userSessionGuardService.withUserSessionLock(userId, async (): Promise<QueuedZoneSearch | false> => {
       // Cancelled while it waited: nothing else happens (preparing would leave a lobby the player is in now).
@@ -476,13 +627,37 @@ export const zoneMatchMatchmakingService = {
         if (existing) await removeSearch(existing);
         else await redis.hDel(USER_MAP_KEY, userId);
       }
+      const searchId = randomUUID();
+      let playId: string | undefined;
+      if (partner) {
+        try {
+          const { entry } = await reservePartnerRankedPlay(partner, { engine: 'kick_off', searchId });
+          // Its play is already on a match: the room pointer brings the screen there.
+          if (entry.state !== 'searching') {
+            idle();
+            await userSessionGuardService.emitState(io, userId);
+            return false;
+          }
+          playId = entry.playId;
+        } catch (error) {
+          if (!(error instanceof PartnerError)) throw error;
+          logger.info({ userId, code: error.code }, 'Partner Kick Off search refused');
+          // (The reason first: on idle alone the screen goes home.)
+          socket.emit('error', {
+            code: error.code === 'quota_exhausted' ? 'PARTNER_QUOTA_EXHAUSTED' : 'PARTNER_PLAY_UNAVAILABLE', message: error.message, meta: { partnerCode: error.code },
+          });
+          idle();
+          return false;
+        }
+      }
       const now = Date.now();
       const search: QueuedZoneSearch = {
-        searchId: randomUUID(),
+        searchId,
         userId,
         isGuest,
+        ...(pool ? { pool, playId } : {}),
         queuedAt: now,
-        fallbackAt: nextFallbackAt({ queuedAt: now }, now),
+        fallbackAt: nextFallbackAt({ queuedAt: now, pool }, now),
         ...(attemptId ? { attemptId } : {}),
         socketId: socket.id,
         receivedAt: start.receivedAt,
@@ -490,6 +665,7 @@ export const zoneMatchMatchmakingService = {
       // The cancellation check and the insert are one atomic step: a cancel that came in while this start waited
       // (rate limits, the session lock) is never undone by it.
       if ((await writeSearch(search, 'new', start.receivedAt)) !== 'written') {
+        await returnPlay(search, 'cancelled');
         socket.emit('zone:search_state', { state: 'idle', searchId: null, ...(attemptId ? { attemptId } : {}) });
         return false;
       }
@@ -511,7 +687,7 @@ export const zoneMatchMatchmakingService = {
         }
       })
       .catch(() => {});
-    await runHumanPairSweep(io);
+    await runHumanPairSweep(io, pool);
   },
 
   /**
@@ -538,8 +714,10 @@ export const zoneMatchMatchmakingService = {
           ? searchId === expectedSearchId
           : attemptId ? search?.attemptId === attemptId : !search || (search.receivedAt ?? search.queuedAt) < at;
         if (!ours) return;
-        if (search) await removeSearch(search);
-        else await redis.multi().zRem(QUEUE_KEY, searchId).hDel(USER_MAP_KEY, userId).exec();
+        if (search) {
+          await removeSearch(search);
+          await returnPlay(search, 'cancelled');
+        } else await redis.multi().zRem(QUEUE_KEY, searchId).hDel(USER_MAP_KEY, userId).exec();
         removed = searchId;
         await userSessionGuardService.emitState(io, userId).catch(() => {});
       }, { waitMs: 1_200 });
@@ -553,10 +731,21 @@ export const zoneMatchMatchmakingService = {
         socket.emit('error', { code: 'ZONE_SEARCH_BUSY', message: 'Your search is already changing. Please retry.' });
         return;
       }
+      // The match came first: a partner's player has a play on it, so this screen goes there instead of hearing idle.
+      const won = socket.data.partner && !removed ? await matchedFor(userId, expectedSearchId === '*' ? null : expectedSearchId, attemptId) : null;
+      if (won) {
+        socket.emit('zone:search_state', won);
+        return;
+      }
       // This screen hears it confirmed (or that its search was already gone / already matched — `matched` wins); tabs
       // that followed the removed search hear it by its id.
       socket.emit('zone:search_state', { state: 'idle', searchId: expectedSearchId === '*' ? removed : expectedSearchId, attemptId });
       if (removed) emitSearchState(io, userId, { state: 'idle', searchId: removed });
+      return;
+    }
+    const won = socket.data.partner && !removed ? await matchedFor(userId, expectedSearchId, undefined) : null;
+    if (won) {
+      socket.emit('zone:search_state', won);
       return;
     }
     // Confirmed (or the search was already gone / already matched — room:found wins over this).
@@ -609,7 +798,8 @@ export const zoneMatchMatchmakingService = {
   },
 
   /** The durable fallback fired: humans get first refusal, then the search seats the bot. */
-  async handleFallbackTimer(io: QuizballServer, searchId: string, userId?: string): Promise<void> {
+  async handleFallbackTimer(io: QuizballServer, searchId: string, userId?: string, partner = false): Promise<void> {
+    const kind = timerKind(partner);
     // A timer armed before the switch went off ends its search instead of seating anyone.
     if (!queueOpen()) {
       const search = await readSearch(searchId);
@@ -617,16 +807,17 @@ export const zoneMatchMatchmakingService = {
       // The search record may have expired on its own: its queue entry and the user's mapping still go.
       const owner = userId ?? null;
       // The player's session is busy: try again shortly rather than leave them marked as searching.
-      if (!(await forgetSearch(io, searchId, owner)) && owner) {
-        await scheduleRealtimeTimer(FALLBACK_TIMER_KIND, searchId, new Date(Date.now() + 250), { kind: FALLBACK_TIMER_KIND, searchId, userId: owner });
+      if (!(await forgetSearch(io, searchId, owner, partner)) && owner) {
+        await scheduleRealtimeTimer(kind, searchId, new Date(Date.now() + 250), { kind, searchId, userId: owner });
       }
       return;
     }
-    const swept = await runHumanPairSweep(io);
+    const pool = (await readSearch(searchId))?.pool;
+    const swept = await runHumanPairSweep(io, pool);
     const rearmShortRetry = async () => {
       const retryUserId = userId ?? (await readSearch(searchId))?.userId;
       if (!retryUserId) return;
-      await scheduleRealtimeTimer(FALLBACK_TIMER_KIND, searchId, new Date(Date.now() + 250), { kind: FALLBACK_TIMER_KIND, searchId, userId: retryUserId });
+      await scheduleRealtimeTimer(kind, searchId, new Date(Date.now() + 250), { kind, searchId, userId: retryUserId });
     };
     if (!swept) return rearmShortRetry();
     let delivery: Delivery | null = null;
@@ -636,17 +827,18 @@ export const zoneMatchMatchmakingService = {
       if (!search) { forget = true; return; }
       if (isSearchExpired(search)) return expireSearch(io, search);
       // Two queued searches can still pair as humans: push this fallback out instead of seating a bot.
-      if ((await listSearches(io)).length >= 2) return rearmFallback(search);
+      const waiting = await listSearches(io, pool);
+      if (pool ? await partnerPair(waiting) : waiting.length >= 2) return rearmFallback(search);
       delivery = await startQueueMatch(io, [search], true);
       if (!delivery) {
         const remaining = await readSearch(searchId);
         if (remaining) await rearmFallback(remaining);
       }
-    });
+    }, pool);
     if (delivery) await runDeliveries([delivery]);
     // Its record expired (or went) without the mapping: the player must not stay marked as searching.
-    if (forget && !(await forgetSearch(io, searchId, userId ?? null))) {
-      await scheduleRealtimeTimer(FALLBACK_TIMER_KIND, searchId, new Date(Date.now() + 250), { kind: FALLBACK_TIMER_KIND, searchId, userId: userId ?? '' });
+    if (forget && !(await forgetSearch(io, searchId, userId ?? null, partner))) {
+      await scheduleRealtimeTimer(kind, searchId, new Date(Date.now() + 250), { kind, searchId, userId: userId ?? '' });
     }
     if (locked === null) await rearmShortRetry();
   },
@@ -671,7 +863,10 @@ export const zoneMatchMatchmakingService = {
       const ran = await userSessionGuardService.withUserSessionLock(userId, async () => {
         if ((await redis.hGet(USER_MAP_KEY, userId)) !== searchId || (await elsewhere())) return;
         const search = await readSearch(searchId);
-        if (search) await removeSearch(search);
+        if (search) {
+          await removeSearch(search);
+          await returnPlay(search, 'disconnected');
+        }
         // The search record has a TTL, the user map does not: an expired record must not leave the map entry
         // behind (it would read as IN_QUEUE forever and block every other queue).
         else await redis.multi().zRem(QUEUE_KEY, searchId).hDel(USER_MAP_KEY, userId).exec();

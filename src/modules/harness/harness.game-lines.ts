@@ -6,9 +6,12 @@ import { getRedisClient } from '../../realtime/redis.js';
 import { snapshotCache, ttlCache, type SnapshotStore } from '../hq/hq.cache.js';
 import { contentMap, listedGames, type ContentGame } from './harness.content-map.js';
 import { contentFlow, INPUTS, MAKERS, makerView, ROUTES, routesNow, type FlowMakerView, type FlowParts, type FlowStep } from './harness.flow.js';
+import { CARDS_LOW_DAYS } from './harness.days.cards.js';
+import { coverage, READ_GAMES, type Coverage } from './harness.days.readers.js';
 import { gameNeeds, refusedLately, type Need, type RefusedLately } from './harness.game-checks.js';
 import { GAMES, SAME_AS, shownAs, type GameGroup, type GameState } from './harness.games.js';
 import { GAME_SHELVES, SHELVES, shelfWords, whyFailed, type ShelfDef, type ShelfGroup, type ShelfKey, type ShelfPage, type ShelfQuery } from './harness.game-shelves.js';
+import { notImportedDraftRaw, notImportedItemRaw } from './harness.import-origin.js';
 import { makerIsOn } from './harness.maker-switches.js';
 import { qualityReader, type GameQuality } from './harness.quality.js';
 import { READ_PLACES } from './harness.quality-rules.js';
@@ -49,6 +52,8 @@ export interface GameLine {
   /** Of those, how many HQ's own agents made. Null when it cannot be told apart. */
   byAgents: number | null;
   stock: number;
+  /** Of the stock, what players can get, for a game where labels and rules take some out. Null: the same, or not known. */
+  playable: number | null;
   groups: number;
   groupWord: [string, string];
   lastMadeAt: string | null;
@@ -87,7 +92,8 @@ const FULL_DAYS = 60;
 // ── what is waiting and why ──
 
 export interface Waiting { kind: string; game: string | null; n: number; error: string | null }
-export interface Seat { id: string; provider: string; blocked: boolean; says: string | null }
+/** `lost`: its login no longer works, so nothing comes back by itself. */
+export interface Seat { id: string; provider: string; blocked: boolean; lost: boolean; says: string | null }
 
 /** Pure: when a seat is free again, as its own message says it; empty when the message names no time. */
 export function seatFreeAt(message: string | null): string {
@@ -106,7 +112,8 @@ export function stuckBecause(waiting: readonly Waiting[], seats: ReadonlyMap<str
   const maker = full.some((s) => s.provider === 'codex') ? 'GPT' : full.length ? 'AI' : '';
   const work = n === 1 ? '1 piece of work waits' : `${n} pieces of work wait`;
   if (!maker) return `${work} for a free AI account`;
-  const other = /writer.s own model/i.test(text) ? ' The other AI may not take over, because it wrote this itself.' : '';
+  const other = /writer.s own (?:model|make)/i.test(text) ? ' The other AI may not take over, because it wrote this itself.' : '';
+  if (full.every((s) => s.lost)) return `${work}: the ${maker} account has lost its login. Somebody must log in again on the HQ server.${other}`;
   return `${work}: the ${maker} account has used up its limit${free ? ` until ${free}` : ''}.${other}`;
 }
 
@@ -172,12 +179,12 @@ interface Counted { stock: number; groups: number; last: string | null; byDay: M
 /** Where the count of a game is kept. A calendar game is counted in days. */
 const COUNT_KEY: Readonly<Record<string, string>> = {
   ranked: 'bank', friendly: 'bank', 'party-quiz': 'bank', 'free-kicks': 'bank', 'weekend-league': 'bank', 'daily-challenges': 'types', 'partner-games': 'partner', 'zone-match': 'room:zone_match',
-  aproximado: 'room:aproximado', duels: 'duel', 'football-grid': 'boards', auction: 'packs', 'squad-spin': 'spins', 'guess-the-goal': 'goals', orshabatoba: 'show', 'sky-shot': 'sky', ultimo: 'rounds:ultimo',
+  'football-treble': 'men', aproximado: 'room:aproximado', duels: 'duel', 'football-grid': 'boards', auction: 'packs', 'squad-spin': 'spins', 'guess-the-goal': 'goals', orshabatoba: 'show', 'sky-shot': 'sky', ultimo: 'rounds:ultimo',
 };
 const countKey = (game: string) => COUNT_KEY[game] ?? `days:${game}`;
 
 /** One row per place: what is live, in how many groups, and what was added on each of the last days. Read at most every ten minutes. */
-async function counts(): Promise<Map<string, Counted>> {
+export async function gameLineCounts(): Promise<Map<string, Counted>> {
   const columns = await sql<Array<{ t: string }>>`
     SELECT table_name AS t FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'created_at' AND table_name = ANY(${DAILY_GAMES.map((g) => g.table)})`;
   const dated = new Set(columns.map((c) => c.t));
@@ -196,6 +203,7 @@ async function counts(): Promise<Map<string, Counted>> {
     place(`'boards'`, 'football_grid_boards', `release_id IN (SELECT id FROM football_grid_content_releases WHERE status = 'published')`, 'theme'),
     // A footballer counts once, on the day his first card was made: packs share him, and one that is put together again has new cards.
     place(`'packs'`, `(SELECT c.football_player_id AS man, c.pack_id, min(c.created_at) OVER (PARTITION BY c.football_player_id) AS created_at FROM auction_pack_cards c JOIN auction_packs p ON p.id = c.pack_id AND p.status = 'active') m`, 'true', 'pack_id', 'created_at', 'DISTINCT man'),
+    place(`'men'`, `(SELECT l ->> 'id' AS league, p.created_at FROM room_pool p CROSS JOIN jsonb_array_elements(p.payload -> 'leagues') l WHERE p.game = 'football_treble' AND p.enabled) m`, 'true', 'league'),
     place(`'spins'`, 'squad_spin_combos', 'active', 'tier'),
     place(`'goals'`, 'goal_choreographies', `status = 'published'`, 'status'),
     place(`'show'`, 'wl_show_packs', `slug = 'orshabatoba'`, 'event_date', 'updated_at'),
@@ -209,11 +217,11 @@ async function counts(): Promise<Map<string, Counted>> {
     await sql.unsafe<Array<{ key: string; day: string; n: number }>>(places.map((p) => p.recent).join(' UNION ALL ')),
     await sql.unsafe<Array<{ n: number }>>(`
       SELECT count(*)::int AS n FROM harness.items i JOIN questions q ON q.id = i.question_id
-       WHERE i.stage = 'live' AND q.status = 'published' AND q.visibility = 'public' AND q.type = 'mcq_single' AND ${recent('q.created_at')}
+       WHERE i.stage = 'live' AND ${notImportedItemRaw('i')} AND q.status = 'published' AND q.visibility = 'public' AND q.type = 'mcq_single' AND ${recent('q.created_at')}
          AND (q.created_at AT TIME ZONE 'Asia/Tbilisi')::date > (now() AT TIME ZONE 'Asia/Tbilisi')::date - ${DAYS}`),
     await sql.unsafe<Array<{ n: number }>>(`
       SELECT count(*)::int AS n FROM harness.type_drafts d JOIN questions q ON q.id = d.question_id AND q.status = 'published' AND q.visibility = 'public'
-       WHERE d.state = 'published' AND (d.published_at AT TIME ZONE 'Asia/Tbilisi')::date > (now() AT TIME ZONE 'Asia/Tbilisi')::date - ${DAYS}`),
+       WHERE d.state = 'published' AND ${notImportedDraftRaw('d')} AND (d.published_at AT TIME ZONE 'Asia/Tbilisi')::date > (now() AT TIME ZONE 'Asia/Tbilisi')::date - ${DAYS}`),
   ];
   return new Map(totals.map((t) => [t.key, {
     stock: t.stock, groups: t.groups, last: t.last ? new Date(t.last).toISOString() : null,
@@ -224,17 +232,20 @@ async function counts(): Promise<Map<string, Counted>> {
 const countsCache = ttlCache<'counts', Map<string, Counted>>(10 * 60_000);
 const repeatsCache = ttlCache<'repeats', Map<string, Repeats>>(10 * 60_000);
 const qualityCache = ttlCache<'quality', Map<string, GameQuality>>(10 * 60_000);
+/** Of the boards of Tic Tac Toe that are stored, those that players can get: labels and rules take many out. */
+const boardsCache = ttlCache<'boards', number>(10 * 60_000);
+const readBoards = async (): Promise<number> => (await SHELVES.boards.groups('football-grid')).reduce((n, g) => n + g.live, 0);
 const shelfCache = ttlCache<string, LineShelf>(10 * 60_000);
 const recipeCache = ttlCache<string, GameRecipe>(10 * 60_000);
 
-interface Read { counted: ReadonlyMap<string, Counted>; waiting: readonly Waiting[]; seats: ReadonlyMap<string, Seat>; notStored: ReadonlySet<string>; quality: ReadonlyMap<string, GameQuality>; repeats: ReadonlyMap<string, Repeats>; refused: ReadonlyMap<string, RefusedLately> }
+interface Read { counted: ReadonlyMap<string, Counted>; waiting: readonly Waiting[]; seats: ReadonlyMap<string, Seat>; notStored: ReadonlySet<string>; quality: ReadonlyMap<string, GameQuality>; repeats: ReadonlyMap<string, Repeats>; refused: ReadonlyMap<string, RefusedLately>; coverage: ReadonlyMap<string, Coverage> | null; boards: number | null }
 const readNotStored = async (): Promise<Set<string>> => new Set((await sql<Array<{ game: string }>>`
   SELECT split_part(key, '.', 2) AS game FROM harness.policies WHERE key LIKE 'days.%.store' AND value = 'false'::jsonb`).map((r) => r.game));
 const readWaiting = (): Promise<Waiting[]> => sql<Waiting[]>`
   SELECT j.kind, coalesce(d.game, j.input ->> 'game') AS game, count(*)::int AS n, max(j.error) AS error
     FROM harness.jobs j LEFT JOIN harness.day_rounds d ON d.id = j.day_round_id WHERE j.status = 'queued' GROUP BY 1, 2, (j.error ILIKE '%waiting for an account%')`;
 const readSeats = async (): Promise<Map<string, Seat>> => new Map((await sql<Seat[]>`
-  SELECT id, provider, (state = 'limit' OR blocked_until > now()) AS blocked, last_error AS says FROM harness.accounts WHERE status = 'active'`).map((s) => [s.id, s]));
+  SELECT id, provider, (state IN ('limit', 'auth') OR blocked_until > now()) AS blocked, state = 'auth' AS lost, last_error AS says FROM harness.accounts WHERE status = 'active'`).map((s) => [s.id, s]));
 
 /** Pure: the last 14 days in Georgia, oldest first, with a zero where nothing was made. */
 export function lastDays(byDay: ReadonlyMap<string, number>, now: Date): Array<{ day: string; n: number }> {
@@ -278,7 +289,7 @@ export function madeAlone(game: string, makers: ReadonlyArray<Pick<GameMaker, 'n
   return { alone: false, makes: makers.some((m) => m.onlyAnswers && m.state !== 'off') ? 'New answers come by themselves, new boards from a person' : 'A person loads it' };
 }
 
-function lineOf(game: { key: string; name: string; group: GameGroup; state: GameState; content: string; how: string; calendar: ContentGame['calendar'] }, parts: FlowParts, found: Read, now: Date): GameLine {
+function lineOf(game: { key: string; name: string; group: GameGroup; state: GameState; content: string; how: string; calendar: ContentGame['calendar']; lasts?: ContentGame['lasts'] }, parts: FlowParts, found: Read, now: Date): GameLine {
   const c = found.counted.get(countKey(game.key));
   const made = lastDays(c?.byDay ?? new Map(), now);
   const total = made.reduce((t, d) => t + d.n, 0);
@@ -287,13 +298,14 @@ function lineOf(game: { key: string; name: string; group: GameGroup; state: Game
   const [first] = shelvesOf(game.key);
   const words = first ? shelfWords(game.key, first) : null;
   const repeats = found.repeats.get(game.key) ?? null;
+  const more = [game.lasts?.says, repeats && repeatsSay(repeats)].flatMap((s) => (s ? [`${s}.`] : []));
   const unit: [string, string] = countKey(game.key).startsWith('days:') ? ['day', 'days'] : game.key === 'orshabatoba' ? ['show', 'shows'] : (words?.item ?? ['item', 'items']);
   return {
-    key: game.key, name: game.name, group: game.group, state: game.state, content: game.content, how: [game.how, repeats && `${repeatsSay(repeats)}.`].filter(Boolean).join(game.how.endsWith('.') ? ' ' : '. '), makers, unit, made, byAgents: c?.byAgents ?? null,
-    stock: c?.stock ?? 0, groups: c?.groups ?? 0, groupWord: words?.group ?? ['group', 'groups'], lastMadeAt: c?.last ?? null,
+    key: game.key, name: game.name, group: game.group, state: game.state, content: game.content, how: more.length ? `${game.how.replace(/\.$/, '')}. ${more.join(' ')}` : game.how, makers, unit, made, byAgents: c?.byAgents ?? null,
+    stock: c?.stock ?? 0, playable: game.key === 'football-grid' ? found.boards : null, groups: c?.groups ?? 0, groupWord: words?.group ?? ['group', 'groups'], lastMadeAt: c?.last ?? null,
     daysLeft: calendar?.daysLeft ?? null, storedThrough: calendar?.storedThrough ?? null, sameAs: asksWithKickOff(game.key) ? shownAs('ranked') : null, quality: found.quality.get(SAME_AS[game.key] ?? game.key) ?? null, qualityRead: READ_PLACES.some((p) => p.game === (SAME_AS[game.key] ?? game.key)), repeats,
-    needs: gameNeeds(game.key, { ...madeAlone(game.key, makers), refused: found.refused, runs: makerIsOn }),
-    status: asksWithKickOff(game.key) && game.state !== 'retired' ? { tone: 'quiet', label: 'No agent of its own', says: 'It asks from the question bank that the agents fill for Kick Off' } : lineStatus({ state: game.state, makers, daysLeft: calendar?.daysLeft ?? null, made: total, lastMadeAt: c?.last ?? null, unit, now, missing: !c && countKey(game.key).startsWith('days:'), repeats, inDuels: (DUEL_GAMES as readonly string[]).includes(game.key) }),
+    needs: gameNeeds(game.key, { ...madeAlone(game.key, makers), refused: found.refused, runs: makerIsOn, days: found.coverage ? found.coverage.get(game.key) : READ_GAMES.some((g) => g === game.key) ? 'unknown' : undefined }),
+    status: game.lasts && game.lasts.days < CARDS_LOW_DAYS ? { tone: 'short', label: game.lasts.days > 0 ? 'Runs out soon' : 'No new day left', says: game.lasts.says } : asksWithKickOff(game.key) && game.state !== 'retired' ? { tone: 'quiet', label: 'No agent of its own', says: 'It asks from the question bank that the agents fill for Kick Off' } : lineStatus({ state: game.state, makers, daysLeft: calendar?.daysLeft ?? null, made: total, lastMadeAt: c?.last ?? null, unit, now, missing: !c && countKey(game.key).startsWith('days:'), repeats, inDuels: (DUEL_GAMES as readonly string[]).includes(game.key) }),
   };
 }
 
@@ -302,8 +314,10 @@ async function read(now: Date): Promise<GameLines> {
   // One after another: the database lets only so many reads wait at once, and players' reads come first.
   const parts = await contentFlow.parts(now);
   const map = await contentMap.overview(14, now);
-  const found: Read = { counted: await countsCache.get('counts', counts), waiting: await readWaiting(), seats: await readSeats(), notStored: await readNotStored(), quality: await qualityCache.get('quality', () => qualityReader.byGame()).catch((error: unknown) => { logger.warn({ err: error }, 'What the Quality Reader said is unavailable'); return new Map(); }), repeats: await repeatsCache.get('repeats', () => seenBefore.byGame()).catch((error: unknown) => { logger.warn({ err: error }, 'How often players see repeats is unavailable'); return new Map(); }),
-    refused: await refusedLately().catch((error: unknown) => { logger.warn({ err: error }, 'What the check of refused answers said is unavailable'); return new Map(); }) };
+  const found: Read = { counted: await countsCache.get('counts', gameLineCounts), waiting: await readWaiting(), seats: await readSeats(), notStored: await readNotStored(), quality: await qualityCache.get('quality', () => qualityReader.byGame()).catch((error: unknown) => { logger.warn({ err: error }, 'What the Quality Reader said is unavailable'); return new Map(); }), repeats: await repeatsCache.get('repeats', () => seenBefore.byGame()).catch((error: unknown) => { logger.warn({ err: error }, 'How often players see repeats is unavailable'); return new Map(); }),
+    refused: await refusedLately().catch((error: unknown) => { logger.warn({ err: error }, 'What the check of refused answers said is unavailable'); return new Map(); }),
+    boards: await boardsCache.get('boards', readBoards).catch((error: unknown) => { logger.warn({ err: error }, 'How many boards players can get is unavailable'); return null; }),
+    coverage: await coverage(now).catch((error: unknown) => { logger.warn({ err: error }, 'How far the stored days are checked is unavailable'); return null; }) };
   const listed = map.games.filter((g) => ROUTES[g.key]).map((g) => lineOf(g, parts, found, now));
   const left = GAMES.filter((g) => g.state() === 'retired' && ROUTES[g.key] && !map.games.some((m) => m.key === g.key))
     .map((g) => lineOf({ key: g.key, name: g.name, group: g.group, state: 'retired', content: g.what, how: '', calendar: null }, parts, found, now))
@@ -317,13 +331,13 @@ const redisStore = (): SnapshotStore | null => {
   return redis?.isReady ? { read: (key) => redis.get(key), write: (key, value) => redis.set(key, value, { EX: KEEP_SECONDS }) } : null;
 };
 /** Part of the key: raise it when the shape of these answers changes, so a new server never serves an old shape. */
-const SHAPE = 4;
+const SHAPE = 5;
 const linesCache = snapshotCache<GameLines>(`games.v${SHAPE}`, 10_000, redisStore);
 const oneCache = snapshotCache<GameLineDetail>(`game.v${SHAPE}`, 20_000, redisStore);
 
 /** Pure: what a page of a game opens on: today for a calendar, else everything, the newest first. */
 export function firstGroup(shelf: Pick<LineShelf, 'key' | 'groups'>): string {
-  return shelf.key === 'days' || shelf.key === 'show' ? ((shelf.groups.find((g) => g.note === 'Today') ?? shelf.groups[0])?.key ?? '') : '';
+  return shelf.key === 'days' || shelf.key === 'show' ? ((shelf.groups.find((g) => g.note.split(' · ')[0] === 'Today') ?? shelf.groups[0])?.key ?? '') : '';
 }
 
 /** What failed in the last day for this game's steps, in plain words, the most common first. */
@@ -353,7 +367,9 @@ async function readOne(key: string, now: Date): Promise<GameLineDetail> {
   for (const shelf of shelvesOf(key)) {
     const def: ShelfDef = SHELVES[shelf];
     const { title, group, item } = shelfWords(key, shelf);
-    all.push(await shelfCache.get(`${SAME_AS[key] ?? key}:${shelf}`, async () => ({ key: shelf, title, group, item, href: def.href ?? null, search: def.search ?? false, groups: await def.groups(key) })));
+    const build = async () => ({ key: shelf, title, group, item, href: def.href ?? null, search: def.search ?? false, groups: await def.groups(key) });
+    // A person changes the lists of Football Treble here and looks at once whether it worked.
+    all.push(await (shelf === 'men' ? build() : shelfCache.get(`${SAME_AS[key] ?? key}:${shelf}`, build)));
   }
   const shelves = all.filter((s) => s.groups.length > 0);
   const top = shelves[0];
@@ -391,6 +407,7 @@ export const gameLines = {
     linesCache.clear();
     oneCache.clear();
     countsCache.clear();
+    boardsCache.clear();
     shelfCache.clear();
     recipeCache.clear();
     qualityCache.clear();

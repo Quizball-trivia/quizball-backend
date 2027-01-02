@@ -29,11 +29,13 @@ import { CONTENT_START, darts501Calendar } from '../src/modules/darts501-daily/d
 import { addDays, releaseDay } from '../src/modules/daily/daily.calendar.js';
 import { needRecordsOfOneMan } from '../src/modules/footballers/footballers.same-man.js';
 import { tenableDirectories } from '../src/modules/tenable/tenable.directories.js';
-import { batchRefusal, keysOf, topicProblem, versionOf, type Item, type LedgerRow } from '../src/modules/darts501/darts501.seed.js';
+import { batchRefusal, D501_CONTENT_LOCK, keysOf, topicProblem, versionOf, type Item, type LedgerRow } from '../src/modules/darts501/darts501.seed.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { sql as appSql } from '../src/db/index.js';
+import { assertFactGate } from '../src/modules/harness/fact-gate.js';
+import { brokenNote, brokenTexts, brokenWords } from '../src/modules/questions/broken-words.js';
+import { allowedIn, allowWordsOfRun } from '../src/modules/questions/check-words.js';
 
-export const DARTS501_CONTENT_LOCK = 'darts501-content';
 const BATCH = 2_000;
 /** The calendar is open-ended; a day this far ahead is a typo, not a plan. */
 const SEED_HORIZON_DAYS = 400;
@@ -44,8 +46,8 @@ const poolSchema = z.object({ items: z.array(z.object({ item_id: z.string().min(
 
 
 function parseArgs(argv: string[]) {
-  const args: { coverage?: string; coverageId?: string; days?: string; pool?: string; cards?: string; target?: PistasSeedTarget; write: boolean; allowCorrection: boolean } = { write: false, allowCorrection: false };
-  const valued = ['--coverage-id', '--coverage', '--days', '--pool', '--cards', '--target'] as const;
+  const args: { coverage?: string; coverageId?: string; days?: string; pool?: string; cards?: string; undoFile?: string; target?: PistasSeedTarget; write: boolean; allowCorrection: boolean } = { write: false, allowCorrection: false };
+  const valued = ['--coverage-id', '--coverage', '--days', '--pool', '--cards', '--undo-file', '--target'] as const;
   const seen = new Set<string>();
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -65,6 +67,7 @@ function parseArgs(argv: string[]) {
     else if (name === '--days') args.days = v;
     else if (name === '--pool') args.pool = v;
     else if (name === '--cards') args.cards = v;
+    else if (name === '--undo-file') args.undoFile = v;
     else {
       if (!SEED_TARGETS.includes(v as PistasSeedTarget)) throw new Error('--target must be local, staging or production');
       args.target = v as PistasSeedTarget;
@@ -80,6 +83,17 @@ function parseCategory(raw: unknown, where: string): D501Category {
   const topic = topicProblem(parsed.data);
   if (topic) throw new Error(`${where}: ${topic}`);
   return parsed.data;
+}
+
+/** The boards of a file without those that hold a broken word; each of these is named. */
+function withoutBroken<T extends { category?: unknown }>(boards: T[], name: (board: T) => string): T[] {
+  const kept = boards.filter((b) => {
+    const broken = brokenTexts(b.category);
+    if (broken.length) console.log(`  ${name(b)} left out: ${broken.map((t) => `${t.path} ${brokenNote(t.words)}`).join('; ')}`);
+    return broken.length === 0;
+  });
+  if (kept.length === 0) throw new Error('Every board of the file holds a broken word');
+  return kept;
 }
 
 /** Every entry exists in the release and is covered; unreachable ones are counted (they simply never score). */
@@ -129,7 +143,7 @@ async function main(): Promise<void> {
         await tx.unsafe(`SET LOCAL statement_timeout = '${timeout}'`);
         // The overlap checks run in JavaScript between statements; the production role would end the transaction after 15 s idle.
         await tx.unsafe(`SET LOCAL idle_in_transaction_session_timeout = '${timeout}'`);
-        await tx`SELECT pg_advisory_xact_lock(hashtext(${DARTS501_CONTENT_LOCK}))`;
+        await tx`SELECT pg_advisory_xact_lock(hashtext(${D501_CONTENT_LOCK}))`;
         const result = await work(tx);
         if (!args.write) throw new DryRun();
         return result;
@@ -141,6 +155,7 @@ async function main(): Promise<void> {
     }
   };
   try {
+    allowWordsOfRun(await allowedIn(sql));
     if (args.coverage) {
       if (!args.coverageId || !/^[a-z0-9-]{1,40}$/.test(args.coverageId)) throw new Error('--coverage-id <id> (a-z, 0-9, -) is required');
       const pids = [...new Set(readFileSync(resolve(args.coverage), 'utf8').split('\n').map((l) => l.trim()).filter(Boolean))];
@@ -166,7 +181,7 @@ async function main(): Promise<void> {
     if (args.days) {
       const file = daysSchema.parse(JSON.parse(readFileSync(resolve(args.days), 'utf8')));
       const horizon = addDays(releaseDay(new Date()), SEED_HORIZON_DAYS);
-      const days = file.days.map((d) => {
+      const days = withoutBroken(file.days, (d) => d.day).map((d) => {
         const category = parseCategory(d.category, d.day);
         if (d.day < CONTENT_START || d.day > horizon) throw new Error(`${d.day} is outside the calendar (${CONTENT_START} → ${horizon}, ${SEED_HORIZON_DAYS} days ahead)`);
         if (d.number !== darts501Calendar.dayNumber(d.day)) throw new Error(`${d.day}: number ${d.number} is not day #${darts501Calendar.dayNumber(d.day)}`);
@@ -174,6 +189,7 @@ async function main(): Promise<void> {
       });
       if (new Set(days.map((d) => d.day)).size !== days.length) throw new Error('Duplicate day in the file');
       console.log(`Darts 501 days: ${days.length} (${days[0].day} → ${days.at(-1)!.day}) -> ${target.label}`);
+      assertFactGate({ game: 'darts501', filePath: args.days, targetKind: target.kind, write: args.write, undoFile: args.undoFile });
       await checkAgainstRelease(sql, days.map((d) => d.category));
       const result = await publish('120s', async (tx) => {
         await refuseOverlapAndRecord(tx, 'daily', days.map((d) => ({ category: d.category, day: d.day })));
@@ -201,10 +217,21 @@ async function main(): Promise<void> {
       // Calendar cards are display metadata kept apart from the categories: writing one never changes a content_version,
       // a ledger revision or a run. Each must name a category this database has published (a day or a pool item).
       const file = cardsSchema.parse(JSON.parse(readFileSync(resolve(args.cards), 'utf8')));
-      const cards = file.cards.map((c) => {
+      const cards = file.cards.flatMap((c) => {
         const parsed = d501CardSchema.safeParse(c.card);
         if (!parsed.success) throw new Error(`${c.category_id}: ${parsed.error.issues.slice(0, 3).map((i) => `${i.path.join('.')} ${i.message}`).join('; ')}`);
-        return { categoryId: c.category_id, card: parsed.data };
+        // The board is in the game already: only a broken language of its label is left out (it reads in English), or the
+        // whole new label when the English is broken (what is stored stays).
+        const { subject } = parsed.data;
+        let whole = true;
+        for (const [lang, text] of Object.entries(subject)) {
+          const words = brokenWords(text ?? '', lang, subject.en);
+          if (!words.length) continue;
+          console.log(`  ${c.category_id} label ${lang}: ${brokenNote(words)}, ${lang === 'en' ? 'the label is not written' : 'left out'}`);
+          if (lang === 'en') whole = false;
+          else delete subject[lang as Exclude<keyof typeof subject, 'en'>];
+        }
+        return whole ? [{ categoryId: c.category_id, card: parsed.data }] : [];
       });
       if (new Set(cards.map((c) => c.categoryId)).size !== cards.length) throw new Error('Duplicate category_id in the file');
       console.log(`Darts 501 cards: ${cards.length} -> ${target.label}`);
@@ -225,14 +252,14 @@ async function main(): Promise<void> {
     }
 
     const file = poolSchema.parse(JSON.parse(readFileSync(resolve(args.pool!), 'utf8')));
-    const items = file.items.map((it) => {
+    const items = withoutBroken(file.items, (it) => it.item_id).map((it) => {
       const category = parseCategory(it.category, it.item_id);
       if (category.tier !== it.difficulty) throw new Error(`${it.item_id}: difficulty ${it.difficulty} ≠ tier ${category.tier}`);
       return { ...it, category };
     });
     if (new Set(items.map((it) => it.item_id)).size !== items.length) throw new Error('Duplicate item_id in the file');
-    for (const tier of ['easy', 'medium', 'hard'] as const) if (!items.some((it) => it.difficulty === tier)) throw new Error(`The pool has no ${tier} category: no match could be dealt`);
     console.log(`Darts 501 room pool: ${items.length} categories -> ${target.label}`);
+    assertFactGate({ game: 'darts501', filePath: args.pool!, targetKind: target.kind, write: args.write, undoFile: args.undoFile });
     await checkAgainstRelease(sql, items.map((it) => it.category));
     const written = await publish('120s', async (tx) => {
       await refuseOverlapAndRecord(tx, 'room', items.map((it) => ({ category: it.category, day: null })));

@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { gamesHub } from './harness.games.js';
+import { onlineNow } from './harness.online-now.js';
 import type { DecideReplyBody, OutreachSettings, SetInvestorBody } from './harness.outreach.js';
 import { contentMap } from './harness.content-map.js';
 import { contentFlow } from './harness.flow.js';
@@ -10,22 +11,54 @@ import { answerChecks } from './harness.answer-checks.js';
 import { tryAnswer, type TryAnswer } from './harness.try-answer.js';
 import { answerTester, type DecideFind, type FindsQuery } from './harness.answer-tester.js';
 import { answerTrial, type TrialBody } from './harness.answer-trial.js';
+import { factDays, type FactDays } from './harness.fact-days.js';
 import { footballDatabase, type FootballCopy } from './harness.football.js';
 import { refusalReads, type RefusalReadsBody } from './harness.refusal-reads.js';
 import { playerReports, type CloseReport, type ReportsQuery } from './harness.player-reports.js';
 import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedReport } from './harness.refused.js';
 import { makersService, type MakerSync } from './harness.makers.js';
 import type { MakerHost } from './harness.makers.list.js';
+import { output } from './harness.output.js';
+import { hurtDays, type HurtDay } from './harness.days.hurt.js';
+import { readsBoard } from './harness.reads.js';
 import type { ShelfPage } from './harness.game-shelves.js';
 import { qualityReader } from './harness.quality.js';
 import { madeToday, type MadeQuery } from './harness.made.js';
 import { agentWork } from './harness.agent-work.js';
+import { trebleMen } from './harness.treble-men.js';
+import type { TrebleMenBody } from './harness.treble-men.rules.js';
 import { transferScout } from './harness.transfer-scout.js';
 import { transfers, type TransfersQuery, type TransfersReport } from './harness.transfers.js';
 import { contentMarks, type MarksQuery, type SetMarkBody } from './harness.marks.js';
 import { countries } from './harness.countries.js';
+import { localDesk, type LocalDeskActor } from './harness.local-desk.js';
+import { editorPages, type EditorAnswerBody, type EditorGoalBody, type EditorPage } from './harness.editor-pages.js';
+import { editorRights } from './local-editor.js';
+import {
+  localDeskEditorsService,
+  type LocalDeskEditorAddBody,
+  type LocalDeskEditorParam,
+  type LocalDeskEditorRightBody,
+} from './harness.local-desk-editors.js';
+import type {
+  LocalDeskConfirmIdeaBody,
+  LocalDeskCreateOrderBody,
+  LocalDeskDecisionParam,
+  LocalDeskDeclineIdeaBody,
+  LocalDeskCampaignParam,
+  LocalDeskTopicParam,
+  LocalDeskIdeaParam,
+  LocalDeskOrderParam,
+  LocalDeskPressParam,
+  LocalDeskReadQuery,
+  LocalDeskBringBackBody,
+  LocalDeskReadItBody,
+  LocalDeskReviewBody,
+  LocalDeskReviewParam,
+} from './harness.local-desk.pure.js';
 import { countryOrders } from './harness.country-orders.js';
 import { marketMix, type SetMarketMixBody } from './harness.market-mix.js';
+import { kickOffCopies, type CopiesQuery, type KeepCopyBody } from './harness.kick-off-copies.js';
 import { contentWishes, type OrderGame } from './harness.wishes.js';
 import { harnessService } from './harness.service.js';
 import type {
@@ -75,7 +108,14 @@ const said = async (game: string, shelf: string, page: ShelfPage, me: string | n
 /** How old an answer is by this server's clock: the browser's own may be wrong. */
 const withAge = <T extends { at: string }>(value: T): T & { ageMs: number } => ({ ...value, ageMs: Math.max(0, Date.now() - Date.parse(value.at)) });
 
+const hurtDayOf = (req: Request): HurtDay => ({ ...(req.validated.params as { game: string; day: string }), version: (req.validated.body as { version: string }).version });
+
 export const harnessController = {
+  /** How many people are online this second, and what they are doing. */
+  async onlineNow(_req: Request, res: Response): Promise<void> {
+    res.json(await onlineNow.read());
+  },
+
   /** The Games hub: every game, its state, its plays and where to play a preview. Read-only. */
   async games(_req: Request, res: Response): Promise<void> {
     res.json(await gamesHub.overview());
@@ -245,6 +285,10 @@ export const harnessController = {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The football database does not live on this machine');
     res.json(await footballDatabase.receive(req.validated.body as FootballCopy));
   },
+  /** A machine: which stored boards the match records call wrong. Only from the computer they live on (watchMachineAuth). */
+  async receiveFactDays(req: Request, res: Response): Promise<void> {
+    res.json(await factDays.receive(req.validated.body as FactDays));
+  },
   /** A machine: one day of refused answers, read again. Only from the computer the check runs on. */
   async receiveRefused(req: Request, res: Response): Promise<void> {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
@@ -274,6 +318,18 @@ export const harnessController = {
   async transferNews(_req: Request, res: Response): Promise<void> {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The Transfer Watcher does not run on this machine');
     res.json(await transferScout.forDatabase());
+  },
+  /** The same machine: the footballers Football Treble sells now, and a new list of them. */
+  async trebleMenNow(_req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('Football Treble’s list is not made on this machine');
+    res.json(await trebleMen.forMaker());
+  },
+  async receiveTrebleMen(req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('Football Treble’s list is not made on this machine');
+    res.json(await trebleMen.receive(req.validated.body as TrebleMenBody));
+  },
+  async putTrebleMen(req: Request, res: Response): Promise<void> {
+    res.json(await trebleMen.put((req.validated.params as { list: string }).list, req.user?.id));
   },
   async transferScout(_req: Request, res: Response): Promise<void> {
     res.json(await transferScout.view());
@@ -306,6 +362,27 @@ export const harnessController = {
   async makers(_req: Request, res: Response): Promise<void> {
     res.json(await makersService.list());
   },
+  /** Kick Off's copies that are not as in the question bank. */
+  async kickOffCopies(req: Request, res: Response): Promise<void> {
+    res.json({ ...(await kickOffCopies.status(req.validated.query as CopiesQuery)), can: await harnessService.mayDecideCopies(userId(req)) });
+  },
+  async kickOffCopy(req: Request, res: Response): Promise<void> {
+    res.json(await kickOffCopies.pair((req.validated.params as { id: string }).id));
+  },
+  async keepKickOffCopy(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.keepCopy((req.validated.params as { id: string }).id, req.validated.body as KeepCopyBody, userId(req)));
+  },
+  /** What really came out for every game, the AI accounts, and what somebody must hear of. */
+  async output(_req: Request, res: Response): Promise<void> {
+    res.json(await output.board());
+  },
+  /** How much of what players get was read by a checker. */
+  async reads(_req: Request, res: Response): Promise<void> {
+    res.json(await readsBoard.get());
+  },
+  async outputAlarms(_req: Request, res: Response): Promise<void> {
+    res.json(await output.alarms());
+  },
   async switchMaker(req: Request, res: Response): Promise<void> {
     res.json(await makersService.setOn((req.validated.params as { id: string }).id, (req.validated.body as { on: boolean }).on, req.user?.id));
   },
@@ -322,6 +399,16 @@ export const harnessController = {
   async contentDay(req: Request, res: Response): Promise<void> {
     const { game, day } = req.validated.params as { game: string; day: string };
     res.json(await contentMap.day(game, day));
+  },
+  /** Stored days that today's facts say are wrong. */
+  async hurtDays(_req: Request, res: Response): Promise<void> {
+    res.json(await hurtDays.board());
+  },
+  async remakeHurtDay(req: Request, res: Response): Promise<void> {
+    res.status(202).json(await harnessService.remakeHurtDay(hurtDayOf(req), userId(req)));
+  },
+  async undoHurtDay(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.undoHurtDay({ ...hurtDayOf(req), plan: (req.validated.body as { plan: string }).plan }, userId(req)));
   },
   /** The Day Builder: days ahead and rounds on their way, per daily game. */
   async days(_req: Request, res: Response): Promise<void> {
@@ -405,6 +492,9 @@ export const harnessController = {
     const { id } = req.validated.params as SeatParam;
     res.json(await harnessService.setSeatEmail(id, (req.validated.body as SetSeatEmailBody).email, userId(req)));
   },
+  async refreshAccounts(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.refreshAccounts(userId(req)));
+  },
   async setPolicy(req: Request, res: Response): Promise<void> {
     const { key } = req.validated.params as PolicyKeyParam;
     res.json(await harnessService.setPolicy(key, (req.validated.body as SetPolicyBody).value, userId(req)));
@@ -472,4 +562,99 @@ export const harnessController = {
   async dismissAsk(req: Request, res: Response): Promise<void> {
     res.json(await harnessService.dismissAsk((req.validated.params as IdParam).id, userId(req)));
   },
+  /** HQ -> Local content (Tato's desk): access probe, fast prepared read, review/undo, orders, and ideas. */
+  async localDeskMe(req: Request, res: Response): Promise<void> {
+    const admin = req.user?.role === 'admin';
+    // (Goals and answers have pages of their own for admins, and their menu has no numbers.)
+    if (admin) return void res.json({ localEditor: true, role: 'admin', rights: { desk: true, goals: false, answers: false } });
+    const rights = await editorRights(req.user?.id);
+    res.json({ localEditor: true, role: 'local_editor', rights, waiting: await editorPages.waiting(rights, localDeskActor(req)!) });
+  },
+  async editorGoals(req: Request, res: Response): Promise<void> {
+    res.json(await editorPages.goals(localDeskActor(req)!));
+  },
+  async editorDecideGoal(req: Request, res: Response): Promise<void> {
+    res.json(await editorPages.decideGoal((req.validated.params as IdParam).id, req.validated.body as EditorGoalBody, localDeskActor(req)!));
+  },
+  async editorAnswers(req: Request, res: Response): Promise<void> {
+    res.json(await editorPages.answers(localDeskActor(req)!));
+  },
+  async editorDecideDoubt(req: Request, res: Response): Promise<void> {
+    res.json(await editorPages.decideDoubt((req.validated.params as IdParam).id, req.validated.body as EditorAnswerBody, localDeskActor(req)!));
+  },
+  async editorDecideRefused(req: Request, res: Response): Promise<void> {
+    res.json(await editorPages.decideRefused((req.validated.params as IdParam).id, req.validated.body as EditorAnswerBody, localDeskActor(req)!));
+  },
+  editorUndo: (page: EditorPage) => async (req: Request, res: Response): Promise<void> => {
+    res.json(await editorPages.undo(page, (req.validated.params as LocalDeskDecisionParam).decisionId, localDeskActor(req)!));
+  },
+  async localDeskRead(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.read(localDeskActor(req), (req.validated?.query ?? {}) as LocalDeskReadQuery));
+  },
+  async localDeskReview(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.review((req.validated.params as LocalDeskReviewParam).itemId, req.validated.body as LocalDeskReviewBody, localDeskActor(req)));
+  },
+  async localDeskBringBack(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.bringBack((req.validated.params as LocalDeskReviewParam).itemId, req.validated.body as LocalDeskBringBackBody, localDeskActor(req)));
+  },
+  async localDeskReadIt(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.readIt((req.validated.params as LocalDeskReviewParam).itemId, req.validated.body as LocalDeskReadItBody, localDeskActor(req)));
+  },
+  async localDeskUndoDecision(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.undoDecision((req.validated.params as LocalDeskDecisionParam).decisionId, localDeskActor(req)));
+  },
+  async localDeskCreateOrder(req: Request, res: Response): Promise<void> {
+    res.status(201).json(await localDesk.createOrder(req.validated.body as LocalDeskCreateOrderBody, localDeskActor(req)));
+  },
+  async localDeskPress(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.press((req.validated.params as LocalDeskPressParam).requestKey, localDeskActor(req)));
+  },
+  async localDeskGiveUpPress(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.giveUpPress((req.validated.params as LocalDeskPressParam).requestKey, localDeskActor(req)));
+  },
+  async localDeskCancelOrder(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.cancelOrder((req.validated.params as LocalDeskOrderParam).orderId, localDeskActor(req)));
+  },
+  async localDeskConfirmIdea(req: Request, res: Response): Promise<void> {
+    res.status(201).json(await localDesk.confirmIdea((req.validated.params as LocalDeskIdeaParam).ideaId, req.validated.body as LocalDeskConfirmIdeaBody, localDeskActor(req)));
+  },
+  async localDeskStopCampaign(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.stopCampaign((req.validated.params as LocalDeskCampaignParam).campaignId, localDeskActor(req)));
+  },
+  async localDeskStopTopic(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.stopTopic((req.validated.params as LocalDeskTopicParam).topicId, localDeskActor(req)));
+  },
+  async localDeskDeclineIdea(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.declineIdea((req.validated.params as LocalDeskIdeaParam).ideaId, req.validated.body as LocalDeskDeclineIdeaBody, localDeskActor(req)));
+  },
+  /** Admin-only management of people who can open /hq/local. */
+  async localDeskEditorsList(_req: Request, res: Response): Promise<void> {
+    res.json(await localDeskEditorsService.list());
+  },
+  async localDeskEditorsAdd(req: Request, res: Response): Promise<void> {
+    const actorId = userId(req);
+    if (!actorId) throw new AuthorizationError('Authentication required');
+    const result = await localDeskEditorsService.add(req.validated.body as LocalDeskEditorAddBody, actorId);
+    res.status(result.alreadyActive ? 200 : 201).json(result);
+  },
+  async localDeskEditorsRight(req: Request, res: Response): Promise<void> {
+    const actorId = userId(req);
+    if (!actorId) throw new AuthorizationError('Authentication required');
+    res.json(await localDeskEditorsService.setRight((req.validated.params as LocalDeskEditorParam).userId, req.validated.body as LocalDeskEditorRightBody, actorId));
+  },
+  async localDeskEditorsDisable(req: Request, res: Response): Promise<void> {
+    const actorId = userId(req);
+    if (!actorId) throw new AuthorizationError('Authentication required');
+    const { userId: targetId } = req.validated.params as LocalDeskEditorParam;
+    res.json(await localDeskEditorsService.disable(targetId, actorId));
+  },
 };
+
+function localDeskActor(req: Request): LocalDeskActor | null {
+  if (!req.user?.id) return null;
+  return {
+    id: req.user.id,
+    name: req.user.nickname?.trim() || req.user.email?.trim() || req.user.id,
+    isAdmin: req.user.role === 'admin',
+  };
+}

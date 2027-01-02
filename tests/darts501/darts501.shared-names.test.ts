@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildDirectory, judge, withArabic, withGreek, withRussian, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
-import { entriesOf, readDart, type Board } from '../../src/modules/darts501/darts501.rules.js';
+import { ambiguousChoices, entriesOf, readDart, type Board } from '../../src/modules/darts501/darts501.rules.js';
 
 // Invented footballers only: the repository is public.
 const E = (eid: string, name: string, fame: number): TenableEntity => ({ eid, name, known: name.split(' ')[1], fame, aliases: [], qualifier: null });
@@ -18,8 +18,9 @@ describe('Darts 501: a shared surname whose best-known holder is covered is read
   it('its holder in the category scores, even when a less-known namesake is uncovered', () => {
     expect(directory.identify('Zeller')).toEqual({ kind: 'ambiguous' });
     expect(read(board([['tam', 40]]), 'Zeller')).toMatchObject({ free: false, verdict: 'score', eid: 'tam', value: 40 });
-    expect(read(board([['rik', 7], ['tam', 40]]), 'Zeller')).toMatchObject({ free: false, eid: 'rik', value: 7 });
-    expect(read(board([['rik', 7], ['tam', 40]]), 'Zeller', ['rik'])).toMatchObject({ free: false, eid: 'tam', value: 40 });
+    // Two holders on the board: free "please choose", also when one was already thrown (owner rule 2026-12-30).
+    expect(read(board([['rik', 7], ['tam', 40]]), 'Zeller')).toEqual({ free: true, verdict: 'ambiguous', eid: null, reason: 'board_surname' });
+    expect(read(board([['rik', 7], ['tam', 40]]), 'Zeller', ['rik'])).toEqual({ free: true, verdict: 'ambiguous', eid: null, reason: 'board_surname' });
   });
 
   it('a long typo near several footballers is read the same way when exactly one is in the category', () => {
@@ -54,7 +55,7 @@ describe('Darts 501: one holder of an exact shared name in the category wins ove
   });
 
   it('with two holders in the category, it stays ambiguous and free', () => {
-    expect(read(b([['oma', 12], ['ilo', 5]]), 'Ostrander')).toEqual(ambiguous);
+    expect(read(b([['oma', 12], ['ilo', 5]]), 'Ostrander')).toEqual({ ...ambiguous, reason: 'board_surname' });
   });
 
   it('not when the one board holder is himself uncovered (typing his full name would be free)', () => {
@@ -190,10 +191,12 @@ describe('Darts 501: one spelling for different Latin surnames scores its one ho
     expect(read(at([['gio', 30]]), 'რელინი')).toMatchObject({ free: false, verdict: 'score', eid: 'gio', value: 30 });
   });
 
-  it('none or both of them in the category, or the one thrown already or uncovered: ambiguous and free as before', () => {
+  it('none or both of them in the category, or the one uncovered: ambiguous and free as before; the one thrown already is said again', () => {
     expect(read(at([['kai', 9]]), 'რელინი')).toEqual(ambiguous);
-    expect(read(at([['pav', 40], ['gio', 30]]), 'რელინი')).toEqual(ambiguous);
-    expect(read(at([['pav', 40]]), 'რელინი', ['pav'])).toEqual(ambiguous);
+    expect(read(at([['pav', 40], ['gio', 30]]), 'რელინი')).toEqual({ ...ambiguous, reason: 'board_surname' });
+    expect(read(at([['pav', 40]]), 'რელინი', ['pav'])).toEqual({ free: true, verdict: 'repeat', eid: 'pav' });
+    // A miss thrown before makes nothing free that was not.
+    expect(read(at([['kai', 9]]), 'რელინი', ['pav'])).toEqual(ambiguous);
     expect(read(at([['pav', 40]], new Set(['gio'])), 'რელინი')).toEqual(ambiguous);
   });
 
@@ -229,9 +232,13 @@ describe('Darts 501: one spelling for different Latin surnames scores its one ho
     expect(d.identify('სელე')).toEqual({ kind: 'entity', eid: 'ugo' });
     expect(read(b([['rio', 14]]), 'სელე')).toMatchObject({ free: false, verdict: 'score', eid: 'rio', value: 14 });
     expect(read(b([['kai', 9]]), 'სელე')).toMatchObject({ free: false, verdict: 'miss', eid: 'ugo' });
-    expect(read(b([['ugo', 7], ['rio', 14]]), 'სელე')).toMatchObject({ verdict: 'score', eid: 'ugo' });
-    // Already thrown: the costly reading stands (no free probe).
-    expect(read(b([['rio', 14]]), 'სელე', ['rio'])).toMatchObject({ free: false, verdict: 'miss', eid: 'ugo' });
+    // Both holders on the board: free "please choose" (even when Ugo dominates, and also after one is thrown).
+    expect(read(b([['ugo', 7], ['rio', 14]]), 'სელე')).toEqual({ ...ambiguous, reason: 'board_surname' });
+    // Said again: free. With one holder on the board it is a repeat; with both on the board it stays ambiguous; his full name costs the dart.
+    expect(read(b([['rio', 14]]), 'სელე', ['rio'])).toEqual({ free: true, verdict: 'repeat', eid: 'rio' });
+    expect(read(b([['ugo', 7], ['rio', 14]]), 'სელე', ['rio'])).toEqual({ ...ambiguous, reason: 'board_surname' });
+    expect(read(b([['ugo', 7], ['rio', 14]]), 'სელე', ['ugo', 'rio'])).toEqual({ ...ambiguous, reason: 'board_surname' });
+    expect(read(b([['rio', 14]]), 'უგო სელე', ['rio'])).toMatchObject({ free: false, verdict: 'miss', eid: 'ugo' });
   });
 
   it('Russian and Greek spellings follow the same rule', () => {
@@ -385,12 +392,13 @@ describe('Darts 501: a typo of a surname several footballers in the category sha
     expect(read(both, 'Vantrelll')).toMatchObject({ free: false, verdict: 'score', eid: 'odo', value: 25 });
   });
 
-  it('an exact shared surname reads as it did before', () => {
+  it('an exact shared surname with two holders on the board asks "please choose" (free)', () => {
     expect(d.identify('Vantrell')).toEqual({ kind: 'ambiguous' });
-    expect(read(both, 'Vantrell')).toMatchObject({ free: false, verdict: 'score', eid: 'odo', value: 25 });
-    // With a better-known namesake uncovered it stays ambiguous and free, and its typo with it.
+    expect(read(both, 'Vantrell')).toEqual({ free: true, verdict: 'ambiguous', eid: null, reason: 'board_surname' });
+    // With only one holder on the board it still scores as before; with a better-known namesake uncovered it stays ambiguous and free.
+    expect(read(at([['odo', 25], ['kai', 9]]), 'Vantrell')).toMatchObject({ free: false, verdict: 'score', eid: 'odo', value: 25 });
     const held = at([['odo', 25], ['ras', 60]], new Set(['ras', 'kai']));
-    expect(read(held, 'Vantrell')).toEqual({ free: true, verdict: 'ambiguous', eid: null });
+    expect(read(held, 'Vantrell')).toEqual({ free: true, verdict: 'ambiguous', eid: null, reason: 'board_surname' });
     expect(read(held, 'Vantrel')).toEqual({ free: true, verdict: 'ambiguous', eid: null });
   });
 
@@ -399,9 +407,9 @@ describe('Darts 501: a typo of a surname several footballers in the category sha
     expect(read(at([['tor', 12], ['ulf', 30]]), 'Kesling')).toMatchObject({ free: false, verdict: 'miss', eid: 'tor', value: null });
   });
 
-  it('the best known thrown already: the next best known not thrown scores, as for an exact surname', () => {
+  it('the best known thrown already: the typo still moves to the next best known, while the exact shared surname asks "please choose"', () => {
     expect(read(both, 'Vantrel', ['odo'])).toMatchObject({ free: false, verdict: 'score', eid: 'ras', value: 60 });
-    expect(read(both, 'Vantrell', ['odo'])).toMatchObject({ free: false, verdict: 'score', eid: 'ras', value: 60 });
+    expect(read(both, 'Vantrell', ['odo'])).toEqual({ free: true, verdict: 'ambiguous', eid: null, reason: 'board_surname' });
     // Every holder thrown: a miss that uses the dart (never a free repeat).
     expect(read(both, 'Vantrel', ['odo', 'ras'])).toMatchObject({ free: false, verdict: 'miss', eid: 'odo', value: null });
     // A tie among the ones not thrown yet still misses.
@@ -474,7 +482,8 @@ describe('Darts 501: a typo of a surname several footballers in the category sha
     expect(sbt([['ov', 25], ['rv', 60]])).toMatchObject({ verdict: 'score', eid: 'ov' });
     expect(sbt([['ov', 25], ['rv', 60], ['fn', 5]])).toMatchObject({ verdict: 'miss', eid: 'ov' });
     expect(sbt([['ov', 25], ['rv', 60], ['al', 5]])).toMatchObject({ verdict: 'miss', eid: 'ov' });
-    expect(sb([['ov', 25], ['rv', 60]])).toMatchObject({ verdict: 'score', eid: 'ov' });
+    // Exact shared surname with two holders on the board asks "please choose" (free).
+    expect(sb([['ov', 25], ['rv', 60]])).toEqual({ free: true, verdict: 'ambiguous', eid: null, reason: 'board_surname' });
     const vb: Board = { directory: idx, coverage: new Set(['vv1', 'vv2', 'vb']), entries: new Map([['vv1', 25], ['vv2', 60], ['vb', 7]]) };
     expect(read(vb, 'Van Bantrell')).toMatchObject({ free: false, verdict: 'miss', value: null });
   });
@@ -515,6 +524,115 @@ describe('Darts 501: a name two footballers of one category hold scores the one 
   });
 });
 
+describe('Darts 501: ambiguousChoices() and shared-surname guard scope', () => {
+  const N = (eid: string, name: string, fame: number, qualifier: string | null = null, aliases: string[] = [], records?: string[]): TenableEntity => ({
+    eid, name, known: name.split(' ')[1] ?? name, fame, aliases, qualifier, ...(records ? { records } : {}),
+  });
+
+  it('puts low-fame board holders ahead of off-board stars, fills up to 8, and sorts alphabetically', () => {
+    const men = [
+      ...Array.from({ length: 10 }, (_, i) => N(`hi${i}`, `Zed${String.fromCharCode(65 + i)} Vorn`, 90 - i, `GER · ${1980 + i}`)),
+      N('b1', 'Bram Vorn', 5, 'AUT · 1955'),
+      N('b2', 'Aron Vorn', 3, 'AUT · 1962'),
+    ];
+    const dir = buildDirectory('player', 'rel', men);
+    const b: Board = { directory: dir, coverage: new Set(men.map((m) => m.eid)), entries: new Map([['b1', 42], ['b2', 31]]) };
+    expect(read(b, 'Vorn')).toEqual({ free: true, verdict: 'ambiguous', eid: null, reason: 'board_surname' });
+    const choices = ambiguousChoices(b, 'Vorn', 'en');
+    expect(choices).toHaveLength(8);
+    expect(choices.map((c) => c.eid)).toContain('b1');
+    expect(choices.map((c) => c.eid)).toContain('b2');
+    // Sorted alphabetically by shown name (Aron Vorn, Bram Vorn, ZedA Vorn, ...), no extra fields marking board membership.
+    expect(choices.map((c) => c.label)).toEqual([...choices.map((c) => c.label)].sort((x, y) => x.localeCompare(y, 'en', { sensitivity: 'base' })));
+    for (const c of choices) expect(Object.keys(c).sort()).toEqual(['eid', 'label', 'qualifier']);
+  });
+
+  it('returns more than 8 only when the board itself holds more than 8 men with that surname', () => {
+    const men = Array.from({ length: 11 }, (_, i) => N(`g${i}`, `${String.fromCharCode(75 - i)}on Gars`, 50 - i, `ESP · ${1985 + i}`));
+    const dir = buildDirectory('player', 'rel', men);
+    const b: Board = { directory: dir, coverage: new Set(men.map((m) => m.eid)), entries: new Map(men.slice(0, 10).map((m, i) => [m.eid, 10 + i])) };
+    const choices = ambiguousChoices(b, 'Gars', 'en');
+    expect(choices).toHaveLength(10);
+    for (let i = 0; i < 10; i += 1) expect(choices.map((c) => c.eid)).toContain(`g${i}`);
+    expect(choices.map((c) => c.eid)).not.toContain('g10');
+    expect(choices.map((c) => c.label)).toEqual([...choices.map((c) => c.label)].sort((x, y) => x.localeCompare(y, 'en', { sensitivity: 'base' })));
+  });
+
+  it('zero or one board holder returns no board_surname reason and empty ambiguousChoices()', () => {
+    const men = [N('a', 'Ana Brode', 25), N('b', 'Ben Brode', 25), N('k', 'Kai Morrow', 40)];
+    const dir = buildDirectory('player', 'rel', men);
+    // Zero holders on board, one uncovered -> ambiguous without reason, empty choices.
+    const zeroBoard: Board = { directory: dir, coverage: new Set(['a', 'k']), entries: new Map([['k', 12]]) };
+    const r0 = read(zeroBoard, 'Brode');
+    expect(r0).toEqual({ free: true, verdict: 'ambiguous', eid: null });
+    expect(ambiguousChoices(zeroBoard, 'Brode', 'en')).toEqual([]);
+    // One holder on board -> scores as on main, empty choices.
+    const oneBoard: Board = { directory: dir, coverage: new Set(['a', 'k']), entries: new Map([['a', 20]]) };
+    expect(read(oneBoard, 'Brode')).toMatchObject({ free: false, verdict: 'score', eid: 'a', value: 20 });
+    expect(ambiguousChoices(oneBoard, 'Brode', 'en')).toEqual([]);
+  });
+
+  it('a full name that main reads as one man still scores him when another board man carries it as an alias (spaced or compact)', () => {
+    const men = [
+      N('rik', 'Rik Vorn', 70, 'AUT · 1988'),
+      N('other', 'Lio Bressan', 20, 'AUT · 1990', ['Rik Vorn']),
+    ];
+    const dir = buildDirectory('player', 'rel', men);
+    const b: Board = { directory: dir, coverage: new Set(['rik', 'other']), entries: new Map([['rik', 35], ['other', 18]]) };
+    expect(dir.identify('Rik Vorn')).toEqual({ kind: 'entity', eid: 'rik' });
+    expect(read(b, 'Rik Vorn')).toMatchObject({ free: false, verdict: 'score', eid: 'rik', value: 35 });
+    expect(read(b, 'rikvorn')).toMatchObject({ free: false, verdict: 'score', eid: 'rik', value: 35 });
+  });
+
+  it('a genuine shared surname still asks even when one holder also carries a spaced alias that compacts to it', () => {
+    const men = [
+      N('rik', 'Rik Vanlor', 75, 'AUT · 1986', ['Van Lor']),
+      N('tam', 'Tam Vanlor', 20, 'AUT · 1992'),
+    ];
+    const dir = buildDirectory('player', 'rel', men);
+    const b: Board = { directory: dir, coverage: new Set(['rik', 'tam']), entries: new Map([['rik', 44], ['tam', 19]]) };
+    expect(read(b, 'Vanlor')).toEqual({ free: true, verdict: 'ambiguous', eid: null, reason: 'board_surname' });
+    expect(ambiguousChoices(b, 'Vanlor', 'en').map((c) => c.eid)).toEqual(['rik', 'tam']);
+  });
+
+  it('a one-word nickname counts only when it is the player’s known name, never only an alias', () => {
+    const men: TenableEntity[] = [
+      { eid: 'p1', name: 'Carlos Mendes', known: 'Pelo', fame: 80, aliases: [], qualifier: 'AUR · 1989' },
+      { eid: 'p2', name: 'Pelo', known: 'Pelo', fame: 25, aliases: [], qualifier: 'VES · 1995' },
+      { eid: 'p3', name: 'Rik Doren', known: 'Doren', fame: 15, aliases: ['Pelo'], qualifier: 'AUR · 1993' },
+    ];
+    const dir = buildDirectory('player', 'rel', men);
+    const cov = new Set(['p1', 'p2', 'p3']);
+    // Two board men with known name "Pelo" -> asks "please choose" (p3 is alias-only, not included).
+    const twoKnown: Board = { directory: dir, coverage: cov, entries: new Map([['p1', 50], ['p2', 20]]) };
+    expect(read(twoKnown, 'Pelo')).toEqual({ free: true, verdict: 'ambiguous', eid: null, reason: 'board_surname' });
+    expect(ambiguousChoices(twoKnown, 'Pelo', 'en').map((c) => c.eid)).toEqual(['p1', 'p2']);
+    // One board man with known name "Pelo" + one with only alias "Pelo" -> stays on main, does NOT ask.
+    const oneKnownOneAlias: Board = { directory: dir, coverage: cov, entries: new Map([['p1', 50], ['p3', 12]]) };
+    expect(read(oneKnownOneAlias, 'Pelo')).toMatchObject({ free: false, verdict: 'score', eid: 'p1', value: 50 });
+    expect(ambiguousChoices(oneKnownOneAlias, 'Pelo', 'en')).toEqual([]);
+  });
+
+  it('a footballer held twice in the release counts once on the board and appears once in ambiguousChoices()', () => {
+    const men = [
+      N('a1', 'Rik Halven', 80, 'AUT · 1984', [], ['a1', 'a2']),
+      N('a2', 'Rik Halven', 20, 'AUT · 1984', [], ['a1', 'a2']),
+      N('b1', 'Tam Halven', 15, 'AUT · 1992'),
+    ];
+    const dir = buildDirectory('player', 'rel', men);
+    // Only Rik (both records) on the board -> 1 distinct man, NOT ambiguous!
+    const oneMan: Board = { directory: dir, coverage: new Set(['a1', 'a2', 'b1']), entries: new Map([['a1', 40], ['a2', 40]]) };
+    expect(read(oneMan, 'Halven')).toMatchObject({ free: false, verdict: 'score', value: 40 });
+    expect(ambiguousChoices(oneMan, 'Halven', 'en')).toEqual([]);
+    // Both Rik (two records) and Tam on the board -> 2 distinct men, Rik appears once in choices!
+    const twoMen: Board = { directory: dir, coverage: new Set(['a1', 'a2', 'b1']), entries: new Map([['a2', 40], ['b1', 22]]) };
+    expect(read(twoMen, 'Halven')).toEqual({ free: true, verdict: 'ambiguous', eid: null, reason: 'board_surname' });
+    const choices = ambiguousChoices(twoMen, 'Halven', 'en');
+    expect(choices.map((c) => c.label)).toEqual(['Rik Halven', 'Tam Halven']);
+    expect(choices).toHaveLength(2);
+  });
+});
+
 describe('Darts 501: names in Arabic letters follow the same rules as Russian and Greek ones', () => {
   const N = (eid: string, name: string, fame: number, aliases: string[] = []): TenableEntity => ({ eid, name, known: name.split(' ').slice(1).join(' ') || name, fame, aliases, qualifier: null });
   // Invented: Tam and Vel share a surname; "Rellin" and "Rellyn" are one spelling in Arabic, Russian and Greek.
@@ -534,16 +652,18 @@ describe('Darts 501: names in Arabic letters follow the same rules as Russian an
   it('one surname for everyone it may name scores its one holder in the category, a better-known uncovered namesake or not', () => {
     expect(all.identify('دورفيك')).toEqual({ kind: 'ambiguous' });
     expect(read(at([['vel', 40]], ['vel', 'kai']), 'دورفيك')).toMatchObject({ free: false, verdict: 'score', eid: 'vel', value: 40 });
-    expect(read(at([['tam', 7], ['vel', 40]], ['vel', 'kai']), 'دورفيك')).toEqual(ambiguous);
+    expect(read(at([['tam', 7], ['vel', 40]], ['vel', 'kai']), 'دورفيك')).toEqual({ ...ambiguous, reason: 'board_surname' });
+    expect(ambiguousChoices(at([['tam', 7], ['vel', 40]], ['vel', 'kai']), 'دورفيك', 'ar').map((c) => c.eid).sort()).toEqual(['tam', 'vel']);
     expect(read(at([['kai', 9]], ['vel', 'kai']), 'دورفيك')).toEqual(ambiguous);
+    expect(ambiguousChoices(at([['kai', 9]], ['vel', 'kai']), 'دورفيك', 'ar')).toEqual([]);
   });
 
   it('one spelling for different Latin surnames scores its one holder in the category, and only him', () => {
     expect(read(at([['gio', 30], ['kai', 9]]), 'ريلين')).toMatchObject({ free: false, verdict: 'score', eid: 'gio', value: 30 });
     expect(read(at([['pav', 40]]), 'ريلين')).toMatchObject({ free: false, verdict: 'score', eid: 'pav', value: 40 });
-    expect(read(at([['pav', 40], ['gio', 30]]), 'ريلين')).toEqual(ambiguous);
+    expect(read(at([['pav', 40], ['gio', 30]]), 'ريلين')).toEqual({ ...ambiguous, reason: 'board_surname' });
     expect(read(at([['kai', 9]]), 'ريلين')).toEqual(ambiguous);
-    expect(read(at([['gio', 30]]), 'ريلين', ['gio'])).toEqual(ambiguous);
+    expect(read(at([['gio', 30]]), 'ريلين', ['gio'])).toEqual({ free: true, verdict: 'repeat', eid: 'gio' });
     expect(read(at([['gio', 30]], ['pav']), 'ريلين')).toEqual(ambiguous);
     expect(read(at([['gio', 30]]), 'ريلين a').free).toBe(true);
   });

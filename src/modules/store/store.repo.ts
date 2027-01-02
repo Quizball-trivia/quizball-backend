@@ -113,14 +113,30 @@ const baseLogsWhereClause = (
   AND (${query.to ?? null}::timestamptz IS NULL OR l.created_at <= ${query.to ?? null}::timestamptz)
 `;
 
+let activeProducts: { version: string | null; rows: StoreProductRow[] } | null = null;
+
 export const storeRepo = {
+  /**
+   * The products on sale. Every visitor asks for the same few hundred, so the rows are kept, but never on trust: each call
+   * asks the database whether any of them changed (a changed row is a new version of it, whoever wrote it), for a
+   * price shown must be the price charged.
+   */
   async listActiveProducts(): Promise<StoreProductRow[]> {
-    return sql<StoreProductRow[]>`
-      SELECT *
-      FROM store_products
-      WHERE is_active = true
-      ORDER BY sort_order ASC, created_at ASC
-    `;
+    const [{ version }] = await sql<Array<{ version: string | null }>>`
+      SELECT md5(string_agg(id::text || ctid::text || xmin::text, ',' ORDER BY id)) AS version FROM store_products WHERE is_active = true`;
+    if (activeProducts?.version !== version) {
+      // The rows and their version in one statement: read apart, a product withdrawn in between could stay on show.
+      const rows = await sql<Array<StoreProductRow & { list_version?: string }>>`
+        SELECT p.*, (SELECT md5(string_agg(id::text || ctid::text || xmin::text, ',' ORDER BY id)) FROM store_products WHERE is_active = true) AS list_version
+        FROM store_products p
+        WHERE p.is_active = true
+        ORDER BY p.sort_order ASC, p.created_at ASC
+      `;
+      const held = { version: rows[0]?.list_version ?? null, rows: rows.map(({ list_version: _, ...row }) => Object.freeze(row) as StoreProductRow) };
+      activeProducts = held;
+      return [...held.rows];
+    }
+    return [...activeProducts!.rows];
   },
 
   async getProductBySlug(slug: string, includeInactive = false): Promise<StoreProductRow | null> {
@@ -270,6 +286,16 @@ export const storeRepo = {
     if (slugs.length === 0) return [];
     return tx.unsafe<StoreProductRow[]>(
       `SELECT * FROM store_products WHERE slug = ANY($1::text[]) ORDER BY id${options.forShare ? ' FOR SHARE' : ''}`,
+      [slugs]
+    );
+  },
+
+  /** What a quote reads of a product, without its texts in twelve languages (`name` and `description` are empty). */
+  async getProductsForQuoteInTx(tx: TransactionSql, slugs: string[]): Promise<StoreProductRow[]> {
+    if (slugs.length === 0) return [];
+    return tx.unsafe<StoreProductRow[]>(
+      `SELECT id, slug, type, '{}'::jsonb AS name, '{}'::jsonb AS description, price_cents, currency, metadata, is_active, sort_order, created_at
+       FROM store_products WHERE slug = ANY($1::text[]) ORDER BY id`,
       [slugs]
     );
   },

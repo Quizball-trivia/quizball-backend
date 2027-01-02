@@ -621,7 +621,7 @@ export function countdownMatchV2(
 
   // "Junior" alone names the one footballer known by it.
   if (JUNIOR.has(normalizedGuess)) {
-    const known = evaluation.answerGroups.filter((group) => namesFootballer(guess, group.acceptedAnswers, currentFootballerNames()));
+    const known = evaluation.answerGroups.filter((group) => namesFootballer(guess, group.acceptedAnswers, currentFootballerNames(), { only: false }));
     return known.length === 1 && !foundIds.has(known[0].id) ? { id: known[0].id, display: known[0].display } : null;
   }
 

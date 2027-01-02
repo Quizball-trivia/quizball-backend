@@ -37,6 +37,7 @@ const repo = vi.hoisted(() => ({
   createEvent: vi.fn(),
   claimAsk: vi.fn(),
   recordAskApplied: vi.fn(),
+  gptGap: vi.fn(async () => ({ instead: 0, again: 0, objected: 0, checks: 0, oneMaker: 0 })),
   categoryMarkets: vi.fn(async () => [{ category_id: 'c1', market: 'uk', market_only: false }]),
   createProposal: vi.fn(async () => ({ id: 'p1', categoryId: 'c9', slug: 'dinamo-tbilisi' })),
   note: vi.fn(async () => undefined),
@@ -50,6 +51,8 @@ const ideasMock = vi.hoisted(() => ({
 type ActingMember = { is_founder: boolean; kind?: string; status?: string; name?: string };
 const acting = vi.hoisted(() => ({ member: { is_founder: true, kind: 'human', status: 'active', name: 'Nika' } as ActingMember }));
 
+const reader = vi.hoisted(() => ({ waiting: vi.fn(async () => [] as unknown[]), setAside: vi.fn(async () => ({ rows: [] as unknown[], total: 0, capped: false })), timedOut: vi.fn(async () => 0), notReady: vi.fn(async () => null as string | null), enable: vi.fn(async () => null as string | null) }));
+vi.mock('../../src/modules/harness/harness.second-reader.js', async (orig) => ({ ...(await orig<object>()), secondReaderRepo: reader }));
 vi.mock('../../src/modules/harness/harness.repo.js', async (orig) => ({ ...(await orig<object>()), harnessRepo: repo }));
 vi.mock('../../src/modules/harness/harness.ideas.js', async (orig) => ({ ...(await orig<object>()), ideas: ideasMock }));
 const engMock = vi.hoisted(() => ({ list: vi.fn(async () => ({ tasks: [] as unknown[] })), create: vi.fn(async () => ({ id: 't1', number: 1 })) }));
@@ -68,6 +71,7 @@ vi.mock('../../src/modules/hq/hq.service.js', () => ({
 }));
 
 const { harnessService } = await import('../../src/modules/harness/harness.service.js');
+const { dailyRunway } = await import('../../src/modules/harness/harness.runway.js');
 
 const NOW = new Date('2026-11-25T12:00:00Z');
 
@@ -116,6 +120,49 @@ describe('harness service (CMS Content tab)', () => {
     repo.activeCategories.mockResolvedValue([{ id: 'c1', name: 'Manchester United' }, { id: 'c7', name: 'Inter Miami' }]);
   });
 
+  it('opens also when the slow counts cannot be read: with what was known before, else without them, and says which', async () => {
+    repo.classicCap.mockResolvedValue(4711);
+    vi.mocked(dailyRunway).mockRejectedValueOnce(new Error('canceling statement due to statement timeout'));
+    repo.classicHealth.mockRejectedValueOnce(new Error('canceling statement due to statement timeout'));
+    const o = await harnessService.overview();
+    expect([o.classic.categories, o.today.live, o.notRead.map((p) => [p.key, p.at])]).toEqual([[], 5, [['health', null], ['runway', null]]]);
+    const whole = await harnessService.overview();
+    expect([whole.classic.categories.length, whole.runway.length, whole.notRead]).toEqual([2, 1, []]);
+    // Ten minutes later neither is fresh any more.
+    const later = Date.now() + 600_000;
+    vi.useFakeTimers({ now: later, toFake: ['Date'] });
+    try {
+      repo.classicHealth.mockRejectedValueOnce(new Error('down'));
+      const old = await harnessService.overview();
+      expect([old.classic.categories.length, old.notRead.map((p) => p.key), Date.parse(old.notRead[0]!.at!) < later - 500_000]).toEqual([2, ['health'], true]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps nothing of yesterday, and says when a number was really counted', async () => {
+    repo.classicCap.mockResolvedValue(4712);
+    const at = Date.parse('2027-03-10T02:50:00Z');
+    vi.useFakeTimers({ now: at, toFake: ['Date'] });
+    try {
+      await harnessService.overview();
+      // Half a minute later it comes out of the cache: that is no new count.
+      vi.setSystemTime(at + 30_000);
+      await harnessService.overview();
+      vi.setSystemTime(at + 5 * 60_000 + 1);
+      repo.classicHealth.mockRejectedValueOnce(new Error('down'));
+      vi.mocked(dailyRunway).mockRejectedValueOnce(new Error('down'));
+      const same = await harnessService.overview();
+      expect(same.notRead.map((p) => [p.key, p.at])).toEqual([['health', new Date(at).toISOString()], ['runway', new Date(at).toISOString()]]);
+      expect(same.runway).toHaveLength(1);
+      // Counted again at 06:59, and 07:01 in Georgia is a new day.
+      vi.setSystemTime(Date.parse('2027-03-10T02:59:00Z'));
+      expect((await harnessService.overview()).notRead).toEqual([]);
+      vi.setSystemTime(Date.parse('2027-03-10T03:01:00Z'));
+      vi.mocked(dailyRunway).mockRejectedValueOnce(new Error('down'));
+      const next = await harnessService.overview();
+      expect([next.runway, next.notRead]).toEqual([[], [{ key: 'runway', name: 'how long the daily games last', at: null }]]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('refuses settings and policy changes from non-owners', async () => {
     acting.member = { is_founder: false };
     await expect(harnessService.updateSettings({ paused: false }, 'u2')).rejects.toThrow(/Only the founder/);
@@ -160,6 +207,39 @@ describe('harness service (CMS Content tab)', () => {
     await harnessService.setPolicy('classic.brief_size', 10, 'u1').catch(() => undefined);
     const o = await harnessService.overview();
     expect(o.classic).toMatchObject({ totalShortage: 70, categories: [{ shortage: 70 }] });
+  });
+
+  it('shows who waits for the second reader, since when, timed out count, and what it set aside', async () => {
+    const calm = await harnessService.overview();
+    expect(calm.secondReader).toMatchObject({ on: false, waiting: 0, since: null, red: false, timedOut: 0, setAside: [], setAsideTotal: 0 });
+    repo.policies.mockResolvedValue([
+      { key: 'classic.release_status', value: 'draft', note: '', updated_at: NOW },
+      { key: 'classic.second_reader.on', value: true, note: '', updated_at: NOW },
+    ]);
+    repo.classicCap.mockResolvedValue(99); // its own cache entry: the stock is kept per cap
+    reader.waiting.mockResolvedValueOnce([{ category_id: 'c1', n: 3, since: new Date(Date.now() - 3_600_000) }]);
+    reader.timedOut.mockResolvedValueOnce(2);
+    reader.setAside.mockResolvedValueOnce({
+      rows: [
+        { id: 'i5', category_id: 'c1', difficulty: 'easy', version: 9, updated_at: NOW, payload: { prompt: { en: 'Q?' }, options: [] },
+          last_issues: [{ code: 'second-reader', field: 'ka', problem: 'ka, refused by the second reader: another year' }, { field: 'tr', problem: 'clumsy' }] },
+      ],
+      total: 1,
+      capped: false,
+    });
+    const o = await harnessService.overview();
+    // c1 has 19 questions and needs 123 for 30 days.
+    expect(o.secondReader).toMatchObject({ on: true, waiting: 3, red: true, late: false, timedOut: 2, short: ['Manchester United'], setAsideTotal: 1, setAsideCapped: false, setAside: [{ id: 'i5', version: 9, languages: ['ka', 'tr'], issues: [expect.stringContaining('another year'), 'clumsy'] }] });
+  });
+
+  it('the second reader is turned on atomically only when nothing is in the way, and always off', async () => {
+    repo.setPolicy.mockResolvedValue(true);
+    reader.enable.mockResolvedValueOnce('The Fact Checker has no model of Claude.');
+    await expect(harnessService.setPolicy('classic.second_reader.on', true, 'u1')).rejects.toThrow(/no model of Claude/);
+    await harnessService.setPolicy('classic.second_reader.on', true, 'u1');
+    expect(reader.enable).toHaveBeenCalledTimes(2);
+    await harnessService.setPolicy('classic.second_reader.on', false, 'u1');
+    expect(repo.setPolicy).toHaveBeenCalledTimes(1);
   });
 
   describe('steering', () => {
@@ -268,6 +348,36 @@ describe('harness service (CMS Content tab)', () => {
       engMock.create.mockRejectedValueOnce(new Error('This idea already has a task on the Engineering list.'));
       expect((await harnessService.acceptIdea('i8', 'u1')).results).toEqual([{ index: 0, ok: false, error: 'This idea already has a task on the Engineering list.' }]);
       expect(engMock.create).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ text: 'T\nD', by: null }));
+    });
+  });
+
+  describe('second reader HQ queries (train-1d point 2)', () => {
+    it('skips all three second-reader HQ queries while OFF, and caches them for 1 minute while ON', async () => {
+      // OFF: zero DB calls to waiting / setAside / timedOut.
+      repo.policies.mockResolvedValue([
+        { key: 'classic.release_status', value: 'draft', note: '', updated_at: NOW },
+        { key: 'classic.second_reader.on', value: false, note: '', updated_at: NOW },
+      ]);
+      const off = await harnessService.overview();
+      expect(reader.waiting).not.toHaveBeenCalled();
+      expect(reader.setAside).not.toHaveBeenCalled();
+      expect(reader.timedOut).not.toHaveBeenCalled();
+      expect(off.secondReader).toMatchObject({ on: false, waiting: 0, setAsideTotal: 0, setAsideCapped: false, setAside: [], timedOut: 0 });
+
+      // ON: runs the three queries once and serves subsequent polls from the 1-minute shared cache.
+      repo.policies.mockResolvedValue([
+        { key: 'classic.release_status', value: 'draft', note: '', updated_at: NOW },
+        { key: 'classic.second_reader.on', value: true, note: '', updated_at: NOW },
+      ]);
+      reader.setAside.mockResolvedValueOnce({ rows: [], total: 100, capped: true });
+      reader.timedOut.mockResolvedValueOnce(4);
+      const first = await harnessService.overview();
+      const second = await harnessService.overview();
+      expect(reader.waiting).toHaveBeenCalledTimes(1);
+      expect(reader.setAside).toHaveBeenCalledTimes(1);
+      expect(reader.timedOut).toHaveBeenCalledTimes(1);
+      expect(first.secondReader).toMatchObject({ on: true, setAsideTotal: 100, setAsideCapped: true, timedOut: 4 });
+      expect(second.secondReader).toMatchObject({ on: true, setAsideTotal: 100, setAsideCapped: true, timedOut: 4 });
     });
   });
 });

@@ -1,9 +1,14 @@
-import { boardNamesake, directoryOf, ownNameFirst, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, recordThat, isTypoReading, latinSurnames, onlyOne, readOnBoard, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
-import { currentFootballerNames } from '../footballers/footballers.names.js';
+import { finishIndex, loadIndex } from '../../core/index-build.js';
+import { boardNamesake, directoryOf, ownNameFirst, ownOfBoard, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, recordThat, isTypoReading, latinSurnames, onlyOne, readOnBoard, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
+import { shownName } from '../tenable/tenable.names.js';
+import { type D501Locale } from './darts501.content.js';
+import { currentFootballerNames, respacedHolders } from '../footballers/footballers.names.js';
 import { eachOnce, everyRecord } from '../footballers/footballers.universe.js';
-import { nearestKnown } from '../name-reader/name-reader.js';
+import { earFor, heardAs, isGeorgian } from '../name-reader/name-ear.js';
+import { NAME_RULES, nearestKnown } from '../name-reader/name-reader.js';
 import { isTeamName } from '../name-reader/name-teams.js';
-import { normalizeName, typoBudget, withinEdits } from '../footballers/footballers.text.js';
+import { compact as plainText, normalizeAnswer } from '../name-reader/name-text.js';
+import { isArabicText, isCyrillicText, isGreekText, normalizeName, normalizeNameArabic, surnameOf, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits } from '../footballers/footballers.text.js';
 
 /**
  * Football Darts 501, pure: everyone starts on 501, a dart is one named footballer of the category and his number in it
@@ -65,10 +70,12 @@ export interface Board {
   entries: Entries;
   /** One player against the board. A room never says so: `knownInCategory` needs names that only this process may have loaded, and two servers must judge a dart alike. */
   solo?: true;
+  /** Called when a text needs the category's names and they are not read yet: that takes a while, so a caller may want it done elsewhere. */
+  unread?: () => never;
 }
 
 /** Bumped with Darts' own reading of shared names (on top of the shared judge version): gap contexts carry it. */
-export const DARTS_JUDGE_REVISION = 6;
+export const DARTS_JUDGE_REVISION = 8;
 
 /** A footballer the release holds twice is read by the record the category has, else by one with numbers. */
 const heldRecord = (board: Board, eid: string): string => {
@@ -76,8 +83,90 @@ const heldRecord = (board: Board, eid: string): string => {
   return board.entries.has(listed) ? listed : recordThat(board.directory, eid, (record) => board.coverage.has(record));
 };
 
+const surnameInScript = (text: string): ((raw: string) => string) => {
+  if (isArabicText(text)) return (raw) => normalizeNameArabic(raw).split(' ').at(-1) ?? '';
+  if (isGreekText(text)) return surnameOfGreek;
+  if (isCyrillicText(text)) return surnameOfCyrillic;
+  return surnameOf;
+};
+
+/**
+ * True when `key` (one bare word, normalised in the script of `text`) is this footballer's own surname (last word of his
+ * own name or known name in that script, or a one-word known name) — never only an alias. For Georgian text (which has no
+ * separate directory), checks multi-word Georgian names and phonetic ear matches on his own Latin surname / known name.
+ */
+function hasOwnSurname(directory: Directory, eid: string, text: string, dir: Directory, key: string): boolean {
+  const records = directory.entity(eid)?.records ?? [eid];
+  const surname = surnameInScript(text);
+  const georgian = isGeorgian(key);
+  const heard = georgian ? earFor(key) : null;
+  for (const id of records) {
+    const e = dir.entity(id) ?? directory.entity(id);
+    if (!e) continue;
+    if (surname(e.name) === key || surname(e.known) === key) return true;
+    if (georgian) {
+      for (const alias of e.aliases) {
+        const na = normalizeName(alias);
+        if (na.includes(' ') && surnameOf(na) === key) return true;
+      }
+      if (heard) {
+        for (const ownWord of new Set([surnameOf(e.name), surnameOf(e.known)].filter(Boolean))) {
+          if (heardAs(heard, heard.text, ownWord, 0.5) !== null) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/** Distinct footballers in `namesakes(text)` whose own surname or known name is this bare typed word (never aliases alone). */
+function surnameHolders(board: Board, text: string): string[] {
+  const [dir, norm] = directoryOf(board.directory, text);
+  const key = norm(text);
+  if (!key || key.includes(' ')) return [];
+  const holders = board.directory.namesakes(text).map((eid) => heldRecord(board, eid));
+  return eachOnce(
+    holders.filter((eid) => hasOwnSurname(board.directory, eid, text, dir, key)),
+    (eid) => board.directory.entity(eid),
+  );
+}
+
+/** Distinct footballers on the board whose own surname or known name is this bare typed word. */
+function boardSurnameHolders(board: Board, text: string): string[] {
+  return surnameHolders(board, text).filter((eid) => board.entries.has(eid));
+}
+
+export type AmbiguousReason = 'board_surname';
+export interface AmbiguousChoice { eid: string; label: string; qualifier: string | null }
+export const AMBIGUOUS_CHOICE_LIMIT = 8;
+
+/**
+ * Choices shown ONLY for the new shared-board-surname ambiguity (`reason: 'board_surname'`): includes every footballer
+ * on the board holding the typed surname, fills up to `limit` (8) with other release holders (more than 8 only when the
+ * board itself has more), sorts alphabetically by shown name, and marks nobody. Returns empty outside that rule.
+ */
+export function ambiguousChoices(
+  board: Board,
+  text: string,
+  locale: D501Locale,
+  opts: { greekNames?: boolean; limit?: number } = {},
+): AmbiguousChoice[] {
+  const limit = opts.limit ?? AMBIGUOUS_CHOICE_LIMIT;
+  const { directory } = board;
+  const all = surnameHolders(board, text);
+  const onBoard = all.filter((eid) => board.entries.has(eid));
+  if (onBoard.length < 2) return [];
+  const offBoard = all.filter((eid) => !board.entries.has(eid));
+  const chosenEids = onBoard.length >= limit ? onBoard : [...onBoard, ...offBoard.slice(0, limit - onBoard.length)];
+  const items: AmbiguousChoice[] = chosenEids.flatMap((eid) => {
+    const entity = directory.entity(eid);
+    return entity ? [{ eid, label: shownName(directory, eid, locale, { greekNames: opts.greekNames }) ?? entity.name, qualifier: entity.qualifier }] : [];
+  });
+  return items.sort((a, b) => a.label.localeCompare(b.label, locale, { sensitivity: 'base' }) || (a.eid < b.eid ? -1 : a.eid > b.eid ? 1 : 0));
+}
+
 export type Read =
-  | { free: true; verdict: FreeVerdict; eid: string | null }
+  | { free: true; verdict: FreeVerdict; eid: string | null; reason?: AmbiguousReason }
   | { free: false; verdict: Exclude<ThrownVerdict, 'time'>; eid: string; value: number | null; after: number };
 
 /**
@@ -123,8 +212,6 @@ function readShared(board: Board, used: ReadonlySet<string>, remaining: number, 
     const value = board.entries.get(inside) ?? null;
     return { free: false, eid: inside, value, ...scoreDart(remaining, value, pro) };
   }
-  // No open holder in the category is always a miss that uses the dart, even when one was thrown before: a free repeat
-  // here would say whether another holder is in the category.
   return { free: false, eid: holders[0], value: null, ...scoreDart(remaining, null, pro) };
 }
 
@@ -335,11 +422,11 @@ function wholeSlip(directory: Directory, text: string): string | null {
 
 const firstWords = new WeakMap<Directory, ReadonlyMap<string, ReadonlySet<string>>>();
 /** First name -> everyone in the release who has it, in any script their names are written in. */
-function firstNames(directory: Directory): ReadonlyMap<string, ReadonlySet<string>> {
-  const made = firstWords.get(directory);
-  if (made) return made;
+function* firstNameSteps(directory: Directory): Generator<void, ReadonlyMap<string, ReadonlySet<string>>> {
   const first = new Map<string, Set<string>>();
+  let read = 0;
   for (const { eid, name, aliases } of directory.entities?.() ?? []) {
+    if (++read % 500 === 0) yield;
     for (const words of [name, ...aliases].map((form) => normalizeName(form).split(' '))) {
       if (words.length > 1) (first.get(words[0]) ?? first.set(words[0], new Set()).get(words[0])!).add(eid);
     }
@@ -347,6 +434,10 @@ function firstNames(directory: Directory): ReadonlyMap<string, ReadonlySet<strin
   firstWords.set(directory, first);
   return first;
 }
+
+/** Reads the first names as the release is loaded: 2.7 s in one go, too long for a player's dart to wait on. */
+export const loadFirstNames = (directory: Directory) => loadIndex(firstNameSteps(directory));
+const firstNames = (directory: Directory) => firstWords.get(directory) ?? finishIndex(firstNameSteps(directory));
 
 /** Another footballer is nearer to the text, or one at least half as well known (in a short text anybody) is as near or starts with it, it is the first name of anybody else, or the spelling list has it for him. */
 function maybeAnother(board: Board, text: string, eid: string): boolean {
@@ -373,13 +464,70 @@ function maybeAnother(board: Board, text: string, eid: string): boolean {
  */
 function knownInCategory(board: Board, text: string): string | null {
   if (!isLatinText(text) || isTeamName(text) !== false) return null;
-  const eid = readOnBoard(board.directory, board.entries, () => [...board.entries.keys()], text);
+  const eid = readOnBoard(board.directory, board.entries, () => [...board.entries.keys()], text, board.unread);
   return eid && !maybeAnother(board, text, eid) ? eid : null;
 }
 
+/**
+ * One dart. A name that would miss, or ask "which one?", but on the board as it was before anybody scored means a man who
+ * scored since, is that man said again: it is free. Only a man in the category counts, never a miss thrown before, and
+ * only while nobody else in the category with that name is left: the free repeat then says no more than that. Never a
+ * typo. (A Georgian surname known by its sound does count: it gives away nothing but a man already found.)
+ */
 export function readDart(board: Board, thrown: ReadonlySet<string>, remaining: number, text: string, picked: string | null, pro = false): Read {
   const used = everyRecord(thrown, board.directory.entity);
+  const read = readOnce(board, used, remaining, text, picked, pro);
+  if (picked && board.directory.entity(picked)) return read;
+  if (read.free && read.reason === 'board_surname') return read;
+  const said = saidAgain(board, used, remaining, text, read, pro);
+  return readInPlace(board, used, remaining, text, said, pro) ?? said;
+}
+
+/** What the category's own rules say: a name that would miss, or ask "which one?", may be a man who scored said again. */
+function saidAgain(board: Board, used: ReadonlySet<string>, remaining: number, text: string, read: Read, pro: boolean): Read {
+  if (read.free ? read.verdict !== 'ambiguous' : read.value !== null) return read;
+  if (isTypoReading(board.directory, text)) return read;
+  const inCategory = (eid: string) => board.entries.has(heldRecord(board, eid));
+  const first = readOnce(board, new Set([...used].filter((eid) => !inCategory(eid))), remaining, text, null, pro);
+  if (first.free || !used.has(first.eid) || !board.entries.has(first.eid)) return read;
+  const holders = board.directory.namesakes(text).map((eid) => heldRecord(board, eid)).filter((eid) => board.entries.has(eid));
+  return holders.includes(first.eid) && holders.every((eid) => used.has(eid)) ? { free: true, verdict: 'repeat', eid: first.eid } : read;
+}
+
+/**
+ * Last, a text listed for a footballer of the category only where he is an answer (`ownOfBoard`): it is his number, whoever
+ * outside the category the text was read as. Not when it was read as somebody in it, nor when it may mean a footballer
+ * people have heard of whose numbers we lack: he may be in it too. Said again, he is "already thrown".
+ */
+function readInPlace(board: Board, used: ReadonlySet<string>, remaining: number, text: string, said: Read, pro: boolean): Read | null {
+  // (A repeat of somebody outside the category, thrown before, does not stop it: the text is still his here.)
+  if ((said.verdict === 'repeat' && (!said.eid || board.entries.has(heldRecord(board, said.eid)))) || (!said.free && said.value !== null)) return null;
+  const eids = () => [...board.entries.keys()];
+  const eid = ownOfBoard(board.directory, board.entries, eids, text, (typed) => {
+    const read = readOnce(board, new Set(), remaining, typed, null, pro);
+    return read.eid !== null && board.entries.has(read.eid) ? read.eid : null;
+  }, board.unread);
+  if (eid === null || !board.coverage.has(eid)) return null;
+  const his = new Set(board.directory.entity(eid)?.records ?? [eid]);
+  const lacking = (other: string): boolean => !board.coverage.has(heldRecord(board, other)) && !his.has(other) && (board.directory.entity(other)?.fame ?? 0) >= NAME_RULES.heardOf;
+  // Whoever the text was read as: a man of that name whose numbers we lack may be the one who is meant, however it is written.
+  const [names, form] = [currentFootballerNames(), plainText(normalizeAnswer(text))];
+  const named = [...(said.eid ? [said.eid] : []), ...[text, form].flatMap((typed) => board.directory.namesakes(typed)),
+    ...(names ? respacedHolders(names, form) : [])];
+  if (named.some(lacking)) return null;
+  if (used.has(eid)) return { free: true, verdict: 'repeat', eid };
+  const value = board.entries.get(eid)!;
+  return { free: false, eid, value, ...scoreDart(remaining, value, pro) };
+}
+
+function readOnce(board: Board, used: ReadonlySet<string>, remaining: number, text: string, picked: string | null, pro: boolean): Read {
   const byPick = Boolean(picked && board.directory.entity(picked));
+  // Owner rule (2026-12-30): two or more distinct men on the board hold this bare surname -> free "please choose",
+  // also when one is much better known and also when one was already thrown (never collects a second man by itself).
+  // Full names (and compact full names) skip this guard and stay governed by main's matcher.
+  if (!byPick && boardSurnameHolders(board, text).length >= 2) {
+    return { free: true, verdict: 'ambiguous', eid: null, reason: 'board_surname' };
+  }
   let identity: Identity = byPick ? { kind: 'entity', eid: picked! } : board.directory.identify(text);
   if (identity.kind === 'ambiguous' && !byPick) {
     const shared = readShared(board, used, remaining, text, pro);

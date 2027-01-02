@@ -1,3 +1,4 @@
+import type { Emote } from '../../emotes/emotes.constants.js';
 import { POSITION_GROUPS } from '../auction.constants.js';
 import type { AuctionFootballer, AuctionPlayer, AuctionTactic, PositionGroup } from '../auction.types.js';
 import { attackPower, defencePower } from '../../draft/draft.rules.js';
@@ -11,11 +12,13 @@ import {
   AUCTION2_SILENT,
   AUCTION2_STARTING_BUDGET,
   AUCTION2_TACTICS,
+  auction2TimelineOf,
+  auction2TournamentDurationMs,
 } from './auction2.constants.js';
 import { AUCTION2_DECK_SEATS, AUCTION2_DECK_SIZE, AUCTION2_EXPECTED_RATING, AUCTION2_REPLACEMENT_RATING, deckQuota, ratingInPack } from './auction2.packs.js';
 import { AUCTION2_OUT_OF_POSITION_PENALTY, arrangeLine, slotsOf } from './auction2.positions.js';
 import { canRaise, emptySlotsOf, isComputerRun, isLiveBidder, isVacant, maxBidFor, minBidFor, needsManager, reserveFor } from './auction2.rules.js';
-import type { Auction2LotState, Auction2MatchState } from './auction2.types.js';
+import type { Auction2DealPick, Auction2LastDeal, Auction2LotState, Auction2MatchState } from './auction2.types.js';
 
 /**
  * How a bot seat bids on the open clock. Pure and deterministic: the same
@@ -167,6 +170,8 @@ export type Auction2BotDecision =
   | { action: 'bid'; amount: number; delayMs: number }
   /** The bot does not want him, or not at this price: it drops out, so the lot can close without running the clock down. */
   | { action: 'out'; delayMs: number }
+  /** The last deal: which of its two cards it takes. */
+  | { action: 'deal'; pick: Auction2DealPick; delayMs: number }
   | { action: 'wait' };
 
 /** FNV-1a → [0, 1). Stable across processes; no crypto needed for a bot's mood. */
@@ -194,12 +199,16 @@ function skillOf(seat: AuctionPlayer): number {
 const ratingHere = (state: Pick<Auction2MatchState, 'packLevel'>, footballer: AuctionFootballer) =>
   ratingInPack(footballer.rating ?? AUCTION2_DEFAULT_RATING, state.packLevel);
 
+/** How far off a bot can be about a player's hidden rating, in points, by its skill. */
+const ESTIMATE_MISS = { weakest: 4.2, strongest: 1.5 };
+
 /** The rating this bot believes the player has, as it counts in this pack. */
 export function botEstimatedRating(matchId: string, seat: AuctionPlayer, lot: Auction2LotState, level?: Auction2MatchState['packLevel']): number {
   const rating = ratingHere({ packLevel: level }, lot.footballer);
-  // ±3 points for the weakest bot, ±1 for the strongest, and mostly much less: two draws, so a big miss is rare.
+  // ±4 points for the weakest bot, ±1.5 for the strongest, and mostly much less: two draws, so a big miss is rare.
+  // (Jan 2027: ±3 and ±1 before. The owner wanted bots to win a little less often; a person only sees a name and a face too.)
   // Nobody misjudges a superstar by much: everyone knows who he is.
-  const error = (3 - 2 * skillOf(seat)) * (rating >= 92 ? 0.5 : 1);
+  const error = (ESTIMATE_MISS.weakest - (ESTIMATE_MISS.weakest - ESTIMATE_MISS.strongest) * skillOf(seat)) * (rating >= 92 ? 0.5 : 1);
   const draw = botUnit(matchId, seat.seatId, lot.footballer.id, 'estimate') + botUnit(matchId, seat.seatId, lot.footballer.id, 'estimate-2') - 1;
   return rating + draw * error;
 }
@@ -364,6 +373,34 @@ const toStep = (amount: number) => Math.round(amount / AUCTION2_BID_STEP) * AUCT
 const toRound = (amount: number) => Math.round(amount / ROUND) * ROUND;
 
 /**
+ * The last deal: the player it sees, when he is worth his price to it and better than what it expects of a mystery
+ * player; otherwise the mystery player and the money for the lines still to come.
+ */
+function dealChoice(state: Auction2MatchState, seat: AuctionPlayer, lot: Auction2LotState, deal: Auction2LastDeal, timing: Auction2BotTiming): Auction2BotDecision {
+  const roll = (salt: string) => botUnit(state.matchId, seat.seatId, lot.lotId, 'deal', salt);
+  const character = botCharacter(seat);
+  const real = timing.maxDelayMs >= 1_000;
+  const delayMs = real ? 2_800 + Math.round(4_200 * clamp(roll('delay') * (0.7 + 0.6 * character.pace), 0, 1)) : timing.minDelayMs;
+  const line = lot.positionGroup as PositionGroup;
+  const rating = ratingHere(state, lot.footballer);
+  const seen = botEstimatedRating(state.matchId, seat, lot, state.packLevel) - (fitsSquad(seat, lot.footballer, line) ? 0 : AUCTION2_OUT_OF_POSITION_PENALTY);
+  // What it expects behind the mystery card: a plain player, a little better or worse as the mood takes it.
+  const better = seen - (REPLACEMENT_RATING + 2 * (roll('hope') - 0.5));
+  // What a rating point is worth to it now. There is no next lot to wait for in this line, so the only other use of
+  // the money is the players still to buy: with more than they should cost it pays over the odds, with less it saves.
+  const open = openSlots(seat);
+  const later = POSITION_GROUPS.reduce((sum, other) => sum + (open[other] - (other === line ? 1 : 0)) * slotWeight(seat, other), 0);
+  const needed = later * pointPrice(seat) * (EXPECTED_RATING - REPLACEMENT_RATING);
+  const spare = Math.max(0, seat.budget - reserveFor(emptySlotsOf(seat)));
+  const extra = deal.named.price - deal.mystery.price;
+  const share = clamp(spare / Math.max(needed + extra, AUCTION2_BID_STEP), 0.4, 4);
+  const worth = better * pointPrice(seat) * slotWeight(seat, line) * share * (0.85 + 0.3 * roll('dear'));
+  const last = later <= 0;
+  const named = better > 0 && (last || extra <= worth * (1 + botFavourite(seat, lot.footballer.id, rating)));
+  return { action: 'deal', pick: named ? 'named' : 'mystery', delayMs };
+}
+
+/**
  * The silent auction: one number, without seeing the others'. A manager writes a little under the most he would pay
  * (a careful one well under it), a fan all of it; an odd million or two on top, so as not to lose to a round number.
  */
@@ -392,6 +429,7 @@ export function decideAuction2Bot(
   const seat = state.seats.find((entry) => entry.seatId === seatId);
   if (!seat || !isComputerRun(seat) || !isLiveBidder(seat, lot)) return { action: 'wait' };
   if (lot.highestBidderSeatId === seatId) return { action: 'wait' };
+  if (lot.deal) return dealChoice(state, seat, lot, lot.deal, timing);
   if (lot.silentFrom) return silentNumber(state, seat, lot, timing);
 
   const character = botCharacter(seat);
@@ -502,14 +540,17 @@ type OrdinaryTactic = (typeof AUCTION2_TACTICS)[number];
 /** What beats what: aggressive over balanced, balanced over counter, counter over aggressive. */
 const ANSWER_TO: Record<OrdinaryTactic, OrdinaryTactic> = { balanced: 'aggressive', counter: 'balanced', aggressive: 'counter' };
 
+/** How often a bot with a manager opens with his style. That style beats nothing and loses to nothing: too often, and no match has a tactical edge. */
+const OWN_STYLE_SHARE = 0.5;
+
 /**
- * The tactic a bot sends its squad out with. A manager it paid for mostly plays his way; otherwise the squad
+ * The tactic a bot sends its squad out with. A manager it paid for plays his way half the time; otherwise the squad
  * decides: one that is better going forward attacks, one built from the back sits and counters, and a manager's
  * own leaning tips a close call.
  */
 export function botOpeningTactic(matchId: string, seat: AuctionPlayer): AuctionTactic {
   const roll = (salt: string) => botUnit(matchId, seat.seatId, 'tactic', salt);
-  if (seat.manager && roll('style') < 0.8) return 'manager';
+  if (seat.manager && roll('style') < OWN_STYLE_SHARE) return 'manager';
   const line = (position: PositionGroup) => {
     const ratings = seat.team.slots[position].map((footballer) => footballer.rating ?? AUCTION2_DEFAULT_RATING);
     return ratings.length > 0 ? ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length : AUCTION2_DEFAULT_RATING;
@@ -548,14 +589,21 @@ export function botTalkTactic(seed: string, seat: AuctionPlayer, lost: boolean, 
 
 // ── In the room: reactions ───────────────────────────────────────────────────
 
+/** `or`: what else would fit, for when another of them has just said it. */
+interface BotWord { kind: Auction2Reaction; or?: readonly Emote[]; delayMs: number }
+function oneOf(kinds: readonly Emote[], roll: number): { kind: Emote; or: readonly Emote[] } {
+  const kind = kinds[Math.min(kinds.length - 1, Math.floor(roll * kinds.length))];
+  return { kind, or: kinds.filter((other) => other !== kind) };
+}
+
 /**
  * What a bot seat sends to the room when the hammer falls, if anything. Most lots pass without a word: a manager
  * reacts to what a person would (a star changing hands, a price that makes the room laugh, a bargain nobody saw, a
- * silent auction gone wrong), and is less likely to while the room has only just seen a reaction (`quietFor` lots
- * without one). Only the faces everybody has: a word emote would show a computer seat has something nobody could buy.
+ * silent auction gone wrong; with emotes of its own, a player it has just won), and is less likely to while the room has only just seen a reaction (`quietFor` lots
+ * without one). `emotes`: the Toxic Cards this seat has (bot-emotes.ts); without them, only what everybody has.
  * `big`: worth a second reaction.
  */
-export function botReaction(state: Auction2MatchState, seat: AuctionPlayer, quietFor = 99): { kind: Auction2Reaction; delayMs: number; big: boolean } | null {
+export function botReaction(state: Auction2MatchState, seat: AuctionPlayer, quietFor = 99, emotes: readonly Emote[] = []): BotWord & { big: boolean } | null {
   const lot = state.currentLot;
   if (!seat.isBot || seat.forfeited || !lot || lot.resolution !== 'sold' || lot.positionGroup === 'MGR') return null;
   const rating = ratingHere(state, lot.footballer);
@@ -573,11 +621,73 @@ export function botReaction(state: Auction2MatchState, seat: AuctionPlayer, quie
         : price <= expected * 0.4 && expected - price >= 14 * AUCTION2_BID_STEP ? ['shock', 0.35, false]
           : rating >= 93 ? ['applause', 0.3, false]
             : [null, 0, false];
+  const calm = big ? 1 : quietFor < 2 ? 0 : quietFor < 4 ? 0.6 : 1;
+  if (won && state.rated) {
+    const boast = (['too_broke', 'fake_tears', 'violin', 'yawn', 'basketball'] as const).filter((word) => emotes.includes(word));
+    if (boast.length === 0 || roll('react') >= 0.6 * calm) return null;
+    // (After its own celebration, or the numbers of a silent auction.)
+    return { ...oneOf(boast, roll('toxic-which')), big: false, delayMs: (second === null ? 900 : 3_600) + Math.round(500 * roll('react-delay')) };
+  }
   if (!kind) return null;
   // Some managers hardly ever react; a few do when they can.
   const chatty = 0.3 + 0.7 * botUnit('character', self, 'chatty');
-  const calm = big ? 1 : quietFor < 3 ? 0 : quietFor < 6 ? 0.5 : 1;
   if (roll('react') >= chance * chatty * calm) return null;
+  // Too dear, or a bargain: the only two of these with words that fit (the free one, and the bought ones).
+  const dear = kind === 'laugh' || (kind === 'shock' && second === null && price > expected);
+  const cheap = kind === 'shock' && second === null && price < expected;
+  const words = !state.rated ? null : dear ? [['overpaid'], ['robbed', 'clown', 'violin', 'finished']] as const : cheap ? [['steal'], ['nobody_wanted', 'yawn', 'finished']] as const : null;
+  const own = words?.[1].filter((word) => emotes.includes(word)) ?? [];
+  // Whoever has bought emotes uses them; now and then anybody calls the free word instead of pulling a face.
+  const said = own.length > 0 && roll('toxic') < 0.8 ? oneOf(own, roll('toxic-which'))
+    : { kind: words && roll('word') < 0.35 ? words[0][0] : kind };
   // The numbers of a silent auction are turned over first.
-  return { kind, big, delayMs: (second === null ? 500 : 3_600) + Math.round(1_300 * roll('react-delay')) };
+  return { ...said, big, delayMs: (second === null ? 500 : 3_600) + Math.round(1_300 * roll('react-delay')) };
+}
+
+/** Somebody at the table has sent a toxic emote: at most one computer seat with emotes of its own answers him, now and then. */
+export function botAnswer(state: Auction2MatchState, fromSeatId: string, emotesOf: (seat: AuctionPlayer) => readonly Emote[], random: () => number = Math.random): BotWord & { seat: AuctionPlayer } | null {
+  const able = state.seats.filter((seat) => seat.isBot && !seat.forfeited && seat.seatId !== fromSeatId && emotesOf(seat).length > 0);
+  if (able.length === 0 || random() >= 0.4) return null;
+  const seat = able[Math.floor(random() * able.length)];
+  const kinds = (['clown', 'yawn', 'violin', 'fake_tears', 'popcorn', 'who_let_you', 'basketball'] as const).filter((kind) => emotesOf(seat).includes(kind));
+  if (kinds.length === 0) return null;
+  return { seat, ...oneOf(kinds, random()), delayMs: 1_000 + Math.round(1_800 * random()) };
+}
+
+/**
+ * What a computer seat with emotes of its own says in the league: after a matchday whoever won (first of all against a
+ * person), and as the final is on (`matchday` null) one of the finalists. Null: nobody has anything to say.
+ */
+export function botLeagueEmote(state: Auction2MatchState, matchday: number | null, emotesOf: (seat: AuctionPlayer) => readonly Emote[], random: () => number = Math.random): BotWord & { seat: AuctionPlayer } | null {
+  const league = state.tournament;
+  if (!league || random() >= 0.85) return null;
+  const seatOf = (seatId: string | undefined) => state.seats.find((seat) => seat.seatId === seatId);
+  const pairs = matchday === null
+    ? [[league.final.homeSeatId, league.final.awaySeatId], [league.final.awaySeatId, league.final.homeSeatId]]
+    : league.league.filter((f) => f.matchday === matchday && f.homeGoals !== f.awayGoals)
+      .map((f) => (f.homeGoals > f.awayGoals ? [f.homeSeatId, f.awaySeatId] : [f.awaySeatId, f.homeSeatId]));
+  const able = pairs.flatMap(([by, to]) => {
+    const seat = seatOf(by);
+    return seat?.isBot && !seat.forfeited && emotesOf(seat).length > 0 ? [{ seat, toPerson: seatOf(to)?.isBot === false }] : [];
+  });
+  const first = able.filter((one) => one.toPerson);
+  const from = first.length > 0 ? first : able;
+  if (from.length === 0) return null;
+  const { seat } = from[Math.floor(random() * from.length)];
+  const fits: readonly Emote[] = matchday === null ? ['wake_keeper', 'my_bench', 'popcorn', 'yawn'] : ['no_defence', 'pub_team', 'last_place', 'clown', 'violin', 'fake_tears', 'yawn'];
+  const kinds = fits.filter((kind) => emotesOf(seat).includes(kind));
+  return kinds.length === 0 ? null : { seat, ...oneOf(kinds, random()), delayMs: Math.round(1_200 * random()) };
+}
+
+/** When the final starts, after the league began. */
+export const finalStartsMs = (state: Auction2MatchState, semisOnPenalties: boolean): number => {
+  const matchdays = new Set(state.tournament?.league.map((fixture) => fixture.matchday) ?? []).size;
+  const timeline = auction2TimelineOf(state);
+  return auction2TournamentDurationMs(matchdays, false, state.transferWindow?.matchday ?? null, Boolean(state.tournament?.semis?.length), semisOnPenalties, timeline) - timeline.finalMs - (timeline.halfTimeMs ?? 0) - timeline.awardsMs;
+};
+/** Whether everybody has seen this matchday's results (null: the final is on). A match after a talk still to close (`nextTalk`: nextChangeMatchday) is only a forecast. */
+export function leagueSeen(state: Auction2MatchState, matchday: number | null, nextTalk: number | null, nowMs = Date.now()): boolean {
+  if (matchday !== null) return nextTalk === null || nextTalk >= matchday;
+  const finalAt = Date.parse(state.tournamentStartedAt ?? state.updatedAt) + finalStartsMs(state, Boolean(state.tournament?.semis?.some((tie) => tie.penalties)));
+  return nextTalk === null && nowMs >= finalAt;
 }

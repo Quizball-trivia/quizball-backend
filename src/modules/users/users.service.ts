@@ -416,7 +416,8 @@ class AffiliationLockedError extends Error {}
 
 // Country and club boards score a player's current country/club, so moving
 // between two of them moves every point; one switch per 30 days each. Setting
-// one for the first time is not a switch.
+// one for the first time is not a switch. Leaving a club is always allowed; the
+// next club is then the switch (club_changed_at is set once a club was left).
 const AFFILIATION_SWITCH_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
 
 async function affiliationSwitches(
@@ -424,8 +425,9 @@ async function affiliationSwitches(
   next: { favoriteClub?: string | null; country?: string | null },
 ): Promise<{ club: boolean; country: boolean }> {
   const club = typeof next.favoriteClub === 'string'
-    && !!current.favorite_club?.trim()
-    && !(await sameClub(current.favorite_club, next.favoriteClub));
+    && (current.favorite_club?.trim()
+      ? !(await sameClub(current.favorite_club, next.favoriteClub))
+      : !!current.club_changed_at);
   const country = typeof next.country === 'string'
     && !!current.country
     && current.country !== next.country;
@@ -1028,20 +1030,31 @@ export const usersService = {
     // time, both land in one transaction so a refusal rolls the rename back too.
     let user: User | null = null;
     const hasFields = Object.values(updateData).some((value) => value !== undefined);
-    const renameWithAffiliation = nicknameChange !== null && updateData.enforceAffiliationLock === true && hasFields;
+    // What a Star Pack holds can be refunded at any moment: owned is checked again with the write, under one lock.
+    const packParts = Object.entries(data.avatarCustomization ?? {}).flatMap(([slot, partId]) => (typeof partId === 'string' && partId.includes('_star_') ? [{ slot, partId }] : []));
+    const writeInTx = async (tx: TransactionSql) => {
+      // (A local admin may preview anything, as in the first check.)
+      if (packParts.length > 0 && !(config.NODE_ENV === 'local' && options?.requesterRole === 'admin')) {
+        const missingParts = await usersRepo.unownedPackPartsInTx(tx, id, packParts);
+        if (missingParts.length > 0) throw new BadRequestError('Avatar customization includes unowned items', { missingParts });
+      }
+      return usersRepo.update(id, updateData, tx);
+    };
+    // A look with pack items can be refused at write time too.
+    const renameWithAffiliation = nicknameChange !== null && hasFields && (updateData.enforceAffiliationLock === true || packParts.length > 0);
     try {
       if (renameWithAffiliation) {
         const prepared = await prepareNicknameChange(id, currentUser!, nicknameChange!);
         user = await sql.begin(async (tx) => {
           await applyNicknameChange(id, currentUser!, nicknameChange!, prepared, tx);
-          const updated = await usersRepo.update(id, updateData, tx);
-          if (!updated) throw new AffiliationLockedError();
+          const updated = await writeInTx(tx);
+          if (!updated && updateData.enforceAffiliationLock) throw new AffiliationLockedError();
           return updated;
         });
       } else {
         if (nicknameChange) user = await applyNicknameChange(id, currentUser!, nicknameChange);
         if (hasFields) {
-          const updated = await usersRepo.update(id, updateData);
+          const updated = packParts.length > 0 ? await sql.begin(writeInTx) : await usersRepo.update(id, updateData);
           if (!updated && updateData.enforceAffiliationLock) throw new AffiliationLockedError();
           user = updated;
         }

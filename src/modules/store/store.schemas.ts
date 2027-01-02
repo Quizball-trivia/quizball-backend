@@ -85,8 +85,8 @@ export const createCheckoutBodySchema = z.object({
   quoteHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   /** Season 3: 'standard' asks for the standard price whatever the request's country (a card from a standard country). */
   tier: z.enum(['standard']).optional(),
-  /** Season 3 bundle with a pick (Starter Kit ball): the option's slug. */
-  choice: z.string().min(1).max(120).optional(),
+  /** Season 3 bundle with a pick (the Fan Kit's shirt versions): the offer's choice slug. */
+  choice: z.string().min(1).max(160).optional(),
   /** Season 3: the buyer's language, for Stripe's page and the withdrawal-waiver line above its pay button. */
   locale: z.enum(CHECKOUT_LOCALES).optional(),
   /** Ignored (the waiver is shown on Stripe's page and recorded when the payment completes); kept for older clients. */
@@ -117,9 +117,9 @@ export const crateHistoryQuerySchema = z.object({
 
 export const purchaseWithCoinsBodySchema = z.object({
   productSlug: z.string().min(1).max(120),
-  /** Purchase intent, game items only (required there; ignored for the legacy types): the same id never charges twice. */
+  /** Purchase intent, game items and Star Packs (required there; ignored for the legacy types): the same id never charges twice. */
   requestId: z.string().uuid().transform((value) => value.toLowerCase()).optional(),
-  /** Game items and Season 3 avatar parts: refuse (409 price_changed) instead of charging more than this, e.g. the price the player saw. */
+  /** Game items, Star Packs and Season 3 avatar parts: refuse (409 price_changed) instead of charging more than this, e.g. the price the player saw. */
   maxPrice: z.number().int().positive().optional(),
 });
 
@@ -201,6 +201,8 @@ export const realMoneyQuoteResponseSchema = z.object({
   totalCoins: z.number().int().nonnegative(),
   /** Auction packs: the packs this purchase unlocks. */
   packs: z.array(z.string()).optional(),
+  /** Fan Kit: whose it is (canonical club id, country code). */
+  kit: z.object({ claim: z.string(), club: z.string().nullable(), country: z.string().nullable() }).optional(),
 });
 
 export const createCheckoutResponseSchema = z.object({
@@ -222,8 +224,8 @@ export const realMoneyOffersResponseSchema = z.object({
     /** Bundles: the coin value of everything inside, and about what those coins cost in this tier (USD cents). */
     storeValue: z.number().int().nonnegative().nullable(),
     storeValueCents: z.number().int().nonnegative().nullable(),
-    /** Once-only bundles: per account (Starter Kit) or per season (Season Set); claimed once paid, a refund included. */
-    limit: z.enum(['account', 'season']).nullable(),
+    /** Once-only bundles: per account, per season, or per favourite club (Fan Kit); claimed once paid, a refund included. */
+    limit: z.enum(['account', 'season', 'club']).nullable(),
     claimed: z.boolean(),
     /** The once-only purchase behind `claimed` was refunded in full (a refunded Season Pass is no longer held). */
     claimRefunded: z.boolean(),
@@ -240,6 +242,39 @@ export const realMoneyOffersResponseSchema = z.object({
       itemId: z.string().nullable(),
       rarity: z.string().nullable(),
     })).nullable(),
+    /** The quote's price is a launch price until then; afterwards it costs `thenPriceCents` in this tier. */
+    launch: z.object({ until: z.string().datetime(), thenPriceCents: z.number().int().positive() }).optional(),
+    /** The Fan Kit's shirts for this buyer; a choice's slug joins the picked version of each shirt that has several with '+'. */
+    fanKit: z.object({
+      kind: z.enum(['full', 'club', 'nation', 'classics']),
+      club: z.string().nullable(),
+      country: z.string().nullable(),
+      slots: z.array(z.object({
+        key: z.string(),
+        kind: z.enum(['club', 'nation', 'classic']),
+        code: z.string().nullable(),
+        options: z.array(z.object({ era: z.enum(['current', 'alt', 'retro']), slug: z.string(), owned: z.boolean() })),
+      })),
+    }).optional(),
+  })),
+});
+
+export const starPacksResponseSchema = z.object({
+  tier: z.enum(['standard', 'reduced']),
+  /** The buyer's canonical club id and country code: whose packs come first. */
+  club: z.string().nullable(),
+  country: z.string().nullable(),
+  offers: z.array(z.object({
+    slug: z.string(),
+    /** In this buyer's price tier; `quoteHash` is what checkout confirms. */
+    priceCents: z.number().int().positive(),
+    quoteHash: z.string(),
+    standardPriceCents: z.number().int().positive(),
+    /** Set: it is sold for this many coins (`purchase-coins`), and the prices in money above are not for sale. */
+    coinPrice: z.number().int().positive().nullable(),
+    /** Bought once already, a refunded purchase included: never sold again. */
+    claimed: z.boolean(),
+    claimRefunded: z.boolean(),
   })),
 });
 

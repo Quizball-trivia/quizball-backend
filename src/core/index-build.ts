@@ -18,6 +18,18 @@ export async function loadIndex<T>(steps: Generator<void, T>): Promise<T> {
   }
 }
 
+/** Does `work` for every item in order, letting timers and sockets run each time it has held the thread for `sliceMs`. */
+export async function inSlices<T>(items: Iterable<T>, work: (item: T) => void, sliceMs = 15): Promise<void> {
+  let since = performance.now();
+  for (const item of items) {
+    if (performance.now() - since >= sliceMs) {
+      await yieldToIO();
+      since = performance.now();
+    }
+    work(item);
+  }
+}
+
 // Native sort cannot yield. Sort small runs, then merge them stably, pausing
 // within large merges too. The input belongs to the builder and may be reused.
 export function* sortedRuns<T>(items: T[], compare: (a: T, b: T) => number): Generator<void, T[]> {
@@ -44,4 +56,27 @@ export function* sortedRuns<T>(items: T[], compare: (a: T, b: T) => number): Gen
     [source, dest] = [dest, source];
   }
   return source;
+}
+
+/** The same order as sorting by the text (stable), quicker for very many: first in groups by their first three letters. */
+export function* sortedByText<T>(items: readonly T[], textOf: (item: T) => string): Generator<void, T[]> {
+  const compare = (a: T, b: T) => { const x = textOf(a), y = textOf(b); return x < y ? -1 : x > y ? 1 : 0; };
+  const groups = new Map<string, T[]>();
+  let count = 0;
+  for (const item of items) {
+    if (++count % 4096 === 0) yield;
+    const start = textOf(item).slice(0, 3);
+    const group = groups.get(start);
+    if (group) group.push(item);
+    else groups.set(start, [item]);
+  }
+  const sorted: T[] = [];
+  for (const start of yield* sortedRuns([...groups.keys()], (a, b) => (a < b ? -1 : 1))) {
+    const group = yield* sortedRuns(groups.get(start)!, compare);
+    for (const item of group) {
+      sorted.push(item);
+      if (sorted.length % 4096 === 0) yield;
+    }
+  }
+  return sorted;
 }

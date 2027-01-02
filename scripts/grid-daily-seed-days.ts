@@ -88,8 +88,10 @@ async function main(): Promise<void> {
     const token = randomUUID();
     let redone = 0;
     const reserveMissing = (alsoDays: string[] = []) => sql.begin(async (tx) => {
-      const taken = await tx<Array<{ day: string; board_id: string; checksum: string | null }>>`
-        SELECT day::text AS day, board->>'boardId' AS board_id, board->>'checksum' AS checksum FROM grid_daily_days`;
+      // (A database from before the countries' days has the world's alone.)
+      const [all] = await tx<Array<{ there: boolean }>>`SELECT to_regclass('public.grid_daily_boards') IS NOT NULL AS there`;
+      const taken = await tx<Array<{ day: string; market: string; board_id: string; checksum: string | null }>>`
+        ${all!.there ? tx`SELECT day::text AS day, market, board_id, checksum FROM grid_daily_boards` : tx`SELECT day::text AS day, '' AS market, board->>'boardId' AS board_id, board->>'checksum' AS checksum FROM grid_daily_days`}`;
       // Never today or tomorrow: somewhere in the world that day is already open.
       const blocked = !args.redoBlocked ? [] : (await tx<Array<{ day: string }>>`
         SELECT g.day::text AS day FROM grid_daily_days g
@@ -104,7 +106,7 @@ async function main(): Promise<void> {
                      ORDER BY q.created_at DESC, q.id DESC LIMIT 1) = 'disable')`).map((row) => row.day);
       if (args.write && blocked.length > 0) await tx`DELETE FROM grid_daily_days WHERE day = ANY(${tx.array(blocked)}::date[])`;
       redone += blocked.length;
-      const seeded = new Set(taken.map((row) => row.day).filter((day) => !blocked.includes(day)));
+      const seeded = new Set(taken.filter((row) => row.market === '').map((row) => row.day).filter((day) => !blocked.includes(day)));
       const missing = [...new Set([...wanted, ...alsoDays])].filter((day) => !seeded.has(day));
       const candidates = await tx<Array<{ id: string; checksum: string }>>`
         SELECT pool.id, pool.checksum
@@ -177,7 +179,19 @@ async function main(): Promise<void> {
       }
     };
 
-    /** Publishes the reserved days no live match stands on; drops the others and says which days they were. */
+    /** Of a day `g`: somebody switched its board or the whole release off since it was reserved (a run that died can have left it days ago). */
+    const switchedOff = sql`EXISTS (
+      SELECT 1 FROM football_grid_boards b
+        JOIN football_grid_content_quarantines q ON q.release_id = b.release_id AND (q.board_id IS NULL OR q.board_id = b.id) AND q.action = 'disable'
+         AND (q.expires_at IS NULL OR q.expires_at > now())
+         AND NOT EXISTS (
+           SELECT 1 FROM football_grid_content_quarantines newer
+            WHERE newer.release_id = q.release_id AND newer.board_id IS NOT DISTINCT FROM q.board_id
+              AND newer.action = 'enable' AND (newer.created_at, newer.id) > (q.created_at, q.id)
+         )
+       WHERE b.id::text = g.board->>'boardId')`;
+
+    /** Publishes the reserved days no live match stands on and nobody has switched off; drops the others and says which days they were. */
     const settleReserved = async (): Promise<{ published: number; dropped: string[] }> => {
       // Days another run left reserved become this run's: from here only this token can change them, and the
       // wait below starts after the takeover, so whatever is published was checked under it.
@@ -199,10 +213,13 @@ async function main(): Promise<void> {
       // Only ever a row still reserved under this run's token: a published day is never taken back, and a day
       // another run has taken over is left to it.
       const dropped = await sql<Array<{ day: string }>>`
-        DELETE FROM grid_daily_days WHERE day = ANY(${sql.array(clashing)}::date[]) AND board->>'reserved' = ${token} RETURNING day::text AS day`;
+        DELETE FROM grid_daily_days g
+         WHERE g.board->>'reserved' = ${token} AND (g.day = ANY(${sql.array(clashing)}::date[]) OR ${switchedOff})
+        RETURNING g.day::text AS day`;
+      // One that is switched off in this very moment stays reserved: nobody is shown it, and the next run drops it.
       const published = await sql`
-        UPDATE grid_daily_days SET board = board - 'reserved'
-         WHERE day = ANY(${sql.array(clean)}::date[]) AND board->>'reserved' = ${token} RETURNING day`;
+        UPDATE grid_daily_days g SET board = board - 'reserved'
+         WHERE g.day = ANY(${sql.array(clean)}::date[]) AND g.board->>'reserved' = ${token} AND NOT ${switchedOff} RETURNING g.day`;
       return { published: published.length, dropped: dropped.map((row) => row.day) };
     };
 
@@ -213,7 +230,7 @@ async function main(): Promise<void> {
       const settled = await settleReserved();
       published += settled.published;
       if (settled.dropped.length === 0) break;
-      if (pass >= MAX_PASSES) throw new Error(`${settled.dropped.length} days are still without a board because live matches kept using the ones picked; run the script again`);
+      if (pass >= MAX_PASSES) throw new Error(`${settled.dropped.length} days are still without a board because the ones picked were in live matches or switched off; run the script again`);
       replaced += settled.dropped.length;
       // A dropped day may lie outside this run's range (taken over from an earlier run): it still gets a board.
       await reserveMissing(settled.dropped);
@@ -221,7 +238,7 @@ async function main(): Promise<void> {
     console.log(`Daily grid days ${wanted[0]} to ${wanted[wanted.length - 1]} -> ${target.label}`);
     console.log(`${args.write ? `Written: ${published} published` : `Dry run (add --write): ${first.fresh} to add`}, ${first.kept} already there and left as they are.`);
     if (redone > 0) console.log(`${redone} of them had a board that is no longer dealt and ${args.write ? 'got' : 'would get'} another one.`);
-    if (replaced > 0) console.log(`${replaced} picks were replaced because a live match was using that board.`);
+    if (replaced > 0) console.log(`${replaced} picks were replaced because a live match was using that board or somebody had switched it off.`);
   } finally {
     await sql.end({ timeout: 5 });
   }

@@ -4,9 +4,10 @@ import type { TypeDraft, TypeKind } from '../../src/modules/harness/harness.dail
 export const LANGS = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'] as const;
 const OWN: Record<string, string> = { ka: 'მთვარე', ru: 'луна', el: 'φεγγάρι', ar: 'قمر' };
 /** A text in every language: each its own words, with the numbers of the English one kept. */
-export const inAll = (en: string) => Object.fromEntries(LANGS.map((l) => [l, l === 'en' ? en : OWN[l] ? `${OWN[l]} ${mark(en)} ${(en.match(/\d+/g) ?? []).join(' ')}`.trim() : `${l} ${en}`.slice(0, 200)]));
-/** Tells two texts apart in letters of their own. */
-const mark = (en: string) => { const n = [...en].reduce((s, c) => (s * 31 + c.charCodeAt(0)) % 9973, 7); return 'აბგდევზთიკ'[n % 10]! + 'абвгдежзик'[Math.floor(n / 10) % 10]! + 'αβγδεζηθικ'[Math.floor(n / 100) % 10]! + 'ابتثجحخدذر'[Math.floor(n / 1000) % 10]!; };
+export const inAll = (en: string) => Object.fromEntries(LANGS.map((l) => [l, l === 'en' ? en : OWN[l] ? `${OWN[l]} ${mark(en, l)} ${(en.match(/\d+/g) ?? []).join(' ')}`.trim() : `${l} ${en}`.slice(0, 200)]));
+/** Tells two texts apart in letters of the language's own. */
+const LETTERS: Record<string, string> = { ka: 'აბგდევზთიკ', ru: 'абвгдежзик', el: 'αβγδεζηθικ', ar: 'ابتثجحخدذر' };
+const mark = (en: string, lang: string) => { const n = [...en].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) % 9973, 7); return [...n.toString(5).padStart(6, '0')].map((d, i) => LETTERS[lang]![Number(d) + (i % 2) * 5]).join(''); };
 
 const e = (en: string) => ({ en });
 export const CLUBS = ['Crater City', 'Dust United', 'Orbit Town', 'Comet Rovers'];
@@ -28,4 +29,21 @@ export const pick = (right = ['Ada Moon', 'Bo Crater', 'Cy Dust', 'Di Orbit', 'E
 export const countdown = (answers = ['Crater City', 'Dust United', 'Orbit Town', 'Comet Rovers', 'Vega FC', 'Nova SC'], question = 'Which clubs won the Moon Cup in the 2040s?'): TypeDraft => ({
   kind: 'countdown_list', difficulty: 'medium', prompt: e(question), payload: { type: 'countdown_list', prompt: e(question), answer_groups: answers.map((t, i) => ({ id: `g${i}`, display: e(t), accepted_answers: [t] })) },
 });
-export const ONE_OF_EACH: Record<TypeKind, TypeDraft> = { career_path: career(), clue_chain: clues('Quillon Astra'), true_false: statement(), put_in_order: order(), high_low: pairs(), imposter_multi_select: pick(), countdown_list: countdown() };
+const ELEVEN = ['Ivo Crater', 'Lux Dust', 'Milo Orbit', 'Nico Comet', 'Otto Vega', 'Pavo Nova', 'Remo Lune', 'Silo Mars', 'Tavi Star', 'Ugo Ray', 'Vexo Lunardi'];
+const SPOTS: Array<[string, number, number]> = [['GK', 50, 90], ['LB', 14, 72], ['CB', 38, 72], ['CB', 62, 72], ['RB', 86, 72], ['LM', 14, 48], ['CM', 38, 48], ['CM', 62, 48], ['RM', 86, 48], ['CF', 33, 22], ['CF', 67, 22]];
+export const lineUp = (men = ELEVEN, over: Record<string, unknown> = {}): TypeDraft => ({
+  kind: 'missing_xi', difficulty: 'medium', prompt: e('Orbit Town – Moon Cup 2041 Final'),
+  payload: {
+    type: 'missing_xi', team: e('Orbit Town'), opponent: e('Dust United'), match_label: e('Moon Cup 2041 Final'), date: '2041-06-30', season: 2041, score: '1-1 (4-2)', score_checked: '2041-07-02', formation: '4-4-2', layout_version: 2,
+    verified: { source: 'wikipedia', also: ['our match records'], matchId: null, checkedAt: '2041-07-02' },
+    slots: men.map((m, i) => ({ id: `s${i}`, position: SPOTS[i]![0], number: i + 1, x: SPOTS[i]![1], y: SPOTS[i]![2], name: e(m), tm_id: 900 + i, accepted_answers: [m, m.split(' ').pop()!] })), ...over,
+  },
+});
+const MEN = ['Zed Quill', 'Ada Moon', 'Orin Vale', 'Bo Crater'];
+const idOf = (name: string) => 700 + (MEN.includes(name) ? MEN.indexOf(name) : 50 + name.length);
+/** Zed Quill and Orin Vale never met; Ada Moon was at a club of each. */
+export const chain = (over: Record<string, unknown> = {}, men = ['Zed Quill', 'Ada Moon', 'Orin Vale'], clubs = ['Crater City', 'Orbit Town']): TypeDraft => ({
+  kind: 'pass_chain', difficulty: 'medium', prompt: e(`${men[0]} → ${men.at(-1)}`),
+  payload: { type: 'pass_chain', start_tm_id: idOf(men[0]!), target_tm_id: idOf(men.at(-1)!), par: men.length - 1, bridges: 6, solution: men.slice(1).map((m, i) => ({ tm_id: idOf(m), kind: 'club', name: e(m), via: e(clubs[i]!) })), ...over },
+});
+export const ONE_OF_EACH: Record<TypeKind, TypeDraft> = { career_path: career(), clue_chain: clues('Quillon Astra'), true_false: statement(), put_in_order: order(), high_low: pairs(), imposter_multi_select: pick(), countdown_list: countdown(), missing_xi: lineUp(), pass_chain: chain() };

@@ -1,11 +1,13 @@
 import 'express-async-errors';
 import { readFileSync } from 'node:fs';
+import type { Server } from 'node:http';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import postgres from 'postgres';
+import { closeServer, listenOnLoopback } from '../http/loopback-server.js';
 import { ADMIN_DATABASE, ISOLATED_DATABASE, testDbOptions } from './test-db.js';
 
 /**
@@ -49,13 +51,22 @@ const MIGRATIONS = [
   '20261006150001_partner_ranked_points_entries.sql',
   '20261006150002_partner_ranked_points_validate.sql',
   '20261006180000_partner_ranked_opponent_shown.sql',
+  '20270102110000_partner_ranked_engine.sql',
+  '20270102110100_room_matches_partner_pool.sql',
+  '20270102110200_partner_ranked_entries_kick_off.sql',
+  '20270102110300_partner_ranked_entries_room_match_idx.sql',
+  '20270102110400_partner_ranked_entries_room_match_fk.sql',
+  '20270102110500_validate_chk_partner_config_versions_ranked_engine.sql',
+  '20270102110510_validate_chk_room_matches_partner_pool.sql',
+  '20270102110520_validate_chk_partner_ranked_entries_match.sql',
+  '20270102110530_validate_fk_partner_ranked_entries_room_match.sql',
   '20261006160000_partner_admin_stats_staff.sql',
 ].map((f) => join(__dirname, '../../supabase/migrations', f));
 
 const FIXTURE = `
-  DROP TABLE IF EXISTS partner_fake_fact_plays, partner_ranked_entries, partner_ranked_points, partner_score_event_attempts, partner_score_events,
+  DROP TABLE IF EXISTS room_seats, partner_fake_fact_plays, partner_ranked_entries, partner_ranked_points, partner_score_event_attempts, partner_score_events,
     partner_plays, partner_quota_days, partner_audit, partner_limit_overrides, partner_games, partner_config_versions,
-    partner_sessions, partner_players, partner_operator_memberships, matches, user_identities, users CASCADE;
+    partner_sessions, partner_players, partner_operator_memberships, room_matches, matches, user_identities, users CASCADE;
   DROP FUNCTION IF EXISTS refill_tickets_global();
   CREATE TABLE users (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(), email text, nickname text, is_ai boolean NOT NULL DEFAULT false,
@@ -70,10 +81,17 @@ const FIXTURE = `
     provider text NOT NULL, subject text NOT NULL, email text, created_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (provider, subject)
   );
+  CREATE TABLE room_matches (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(), game text NOT NULL DEFAULT 'zone_match', status text NOT NULL DEFAULT 'ready',
+    state jsonb, created_at timestamptz NOT NULL DEFAULT now(), started_at timestamptz, ended_at timestamptz);
+  CREATE TABLE room_seats (
+    match_id uuid NOT NULL REFERENCES room_matches(id), user_id uuid NOT NULL REFERENCES users(id), slot smallint NOT NULL,
+    seat smallint, active boolean NOT NULL DEFAULT true, PRIMARY KEY (match_id, user_id));
   CREATE TABLE matches (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), mode text NOT NULL DEFAULT 'ranked');
   DO $$ DECLARE r text; BEGIN
     FOREACH r IN ARRAY ARRAY['anon', 'authenticated', 'service_role'] LOOP
-      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN EXECUTE format('CREATE ROLE %I NOLOGIN', r); END IF;
+      -- Another test file may be creating the same role at this moment.
+      BEGIN EXECUTE format('CREATE ROLE %I NOLOGIN', r); EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END;
     END LOOP;
   END $$;
 `;
@@ -84,6 +102,7 @@ describe.skipIf(!isolated && !adminTarget)('partner admin overview and staff on 
   let admin: ReturnType<typeof postgres> | undefined;
   let createdDatabase: string | undefined;
   let app: express.Express;
+  let server: Server | undefined;
   let invites: typeof import('../../src/modules/partners/partner-staff-invites.js');
   let today: string;
   const invited: string[] = [];
@@ -118,11 +137,13 @@ describe.skipIf(!isolated && !adminTarget)('partner admin overview and staff on 
     app = express();
     app.use(express.json());
     app.use(BASE, partnerAdminRoutes);
+    server = await listenOnLoopback(app);
     [{ today }] = await db.sql<{ today: string }[]>`
       SELECT to_char((now() AT TIME ZONE 'Asia/Tbilisi')::date, 'YYYY-MM-DD') AS today`;
   }, 60_000);
 
   afterAll(async () => {
+    await closeServer(server);
     invites?.setStaffInviterForTests(null);
     try {
       await db.sql?.end({ timeout: 2 });
@@ -161,10 +182,10 @@ describe.skipIf(!isolated && !adminTarget)('partner admin overview and staff on 
     return user.id;
   };
   const as = (token: string) => ({
-    get: (path: string) => request(app).get(`${BASE}${path}`).set('Authorization', `Bearer ${token}`),
-    post: (path: string, body: unknown) => request(app).post(`${BASE}${path}`).set('Authorization', `Bearer ${token}`).send(body as object),
-    patch: (path: string, body: unknown) => request(app).patch(`${BASE}${path}`).set('Authorization', `Bearer ${token}`).send(body as object),
-    delete: (path: string) => request(app).delete(`${BASE}${path}`).set('Authorization', `Bearer ${token}`),
+    get: (path: string) => request(server!).get(`${BASE}${path}`).set('Authorization', `Bearer ${token}`),
+    post: (path: string, body: unknown) => request(server!).post(`${BASE}${path}`).set('Authorization', `Bearer ${token}`).send(body as object),
+    patch: (path: string, body: unknown) => request(server!).patch(`${BASE}${path}`).set('Authorization', `Bearer ${token}`).send(body as object),
+    delete: (path: string) => request(server!).delete(`${BASE}${path}`).set('Authorization', `Bearer ${token}`),
   });
 
   async function player(environment = 'test', createdDay = today) {
@@ -267,7 +288,7 @@ describe.skipIf(!isolated && !adminTarget)('partner admin overview and staff on 
     });
 
     it('is open to any staff member, not to plain users', async () => {
-      expect((await request(app).get(`${BASE}/stats`)).status).toBe(401);
+      expect((await request(server!).get(`${BASE}/stats`)).status).toBe(401);
       expect((await as(PLAIN).get('/stats')).status).toBe(403);
       expect((await as(VIEWER).get('/stats')).status).toBe(200);
     });
@@ -532,7 +553,7 @@ describe.skipIf(!isolated && !adminTarget)('partner admin overview and staff on 
 
     it('needs editor access', async () => {
       const p = await player();
-      expect((await request(app).post(`${BASE}/players/${p.external}/block`).send({})).status).toBe(401);
+      expect((await request(server!).post(`${BASE}/players/${p.external}/block`).send({})).status).toBe(401);
       expect((await as(VIEWER).post(`/players/${p.external}/block`, {})).status).toBe(403);
       const [row] = await db.sql`SELECT status FROM partner_players WHERE id = ${p.id}`;
       expect(row.status).toBe('active');
@@ -605,7 +626,7 @@ describe.skipIf(!isolated && !adminTarget)('partner admin overview and staff on 
       expect((await as(VIEWER).get(`/players?search=${encodeURIComponent('100%_s')}`)).body.items).toHaveLength(1);
       expect((await as(VIEWER).get(`/players?search=${encodeURIComponent('0%s')}`)).body.items).toHaveLength(0);
       expect((await as(VIEWER).get('/players?status=gone')).status).toBe(400);
-      expect((await request(app).get(`${BASE}/players`)).status).toBe(401);
+      expect((await request(server!).get(`${BASE}/players`)).status).toBe(401);
     });
 
     it('never creates a player, and refuses a bad id or reason', async () => {

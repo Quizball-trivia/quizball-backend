@@ -5,6 +5,7 @@ import { sql } from '../../../db/index.js';
 import { auction2ContentRepo } from './auction2-content.repo.js';
 import { auction2ContentService } from './auction2-content.service.js';
 import { AUCTION2_SEAT_COUNT } from './auction2.constants.js';
+import { assertOneFaceAt } from './auction2.faces.js';
 import { AUCTION2_MANAGER_STYLES, isAuction2ManagerStyle, type Auction2ManagerStyle } from './auction2.managers.js';
 
 /**
@@ -137,6 +138,7 @@ export const auction2ManagersAdminController = {
   async create(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as z.infer<typeof createAuction2ManagerSchema>;
     const packIds = [...new Set(body.pack_ids)];
+    if (body.image_url) await assertOneFaceAt(body.image_url);
     try {
       const row = await sql.begin(async (handle) => {
         // postgres.js types a transaction through Omit<Sql, …>, which drops the call signature.
@@ -169,6 +171,12 @@ export const auction2ManagersAdminController = {
     if (body.image_url !== undefined) changes.image_url = body.image_url;
     if (body.active !== undefined) changes.active = body.active;
     const packIds = body.pack_ids === undefined ? null : [...new Set(body.pack_ids)];
+    if (body.image_url) {
+      // Before the transaction: no row may stay locked while a picture is fetched. The page sends the address with every save, so one he already has is not checked again.
+      const [now] = await sql<{ image_url: string | null }[]>`SELECT image_url FROM auction2_managers WHERE id = ${id}`;
+      if (!now) throw new NotFoundError('Manager not found');
+      if (now.image_url !== body.image_url) await assertOneFaceAt(body.image_url);
+    }
     try {
       const row = await sql.begin(async (handle) => {
         const tx = handle as unknown as Db;

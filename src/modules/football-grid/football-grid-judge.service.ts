@@ -205,7 +205,7 @@ async function readVersionData(versionId: string, waitedMs: number): Promise<Ver
   const names = await loadFootballGridAnswerListNames(versionId, bases);
   const { aliasesByPlayer } = names;
   // Fully loaded before any verdict: unlike the live index there is no "still loading" window that switches typos off.
-  const namesakes: FootballGridNameUniverse = { holders: (key) => names.namesakes.get(key) ?? [], pending: () => false };
+  const namesakes: FootballGridNameUniverse = { holders: (key) => names.namesakes.get(key) ?? [], pending: () => false, complete: () => true };
   const [canonicalOf, renown] = await Promise.all([
     footballGridEligibilityRepo.getPlayerIdentities(versionId), footballGridEligibilityRepo.getRenown(versionId),
   ]);
@@ -270,7 +270,7 @@ async function loadJudgedBoard(boardId: string, versionId: string): Promise<Foot
   const boardPlayers = cellPlayers(rows);
   const boardPlayerIds = [...playerNamesById.keys()];
   const boardPlayerNames = [...playerNamesById.values()];
-  const aliases = boardPlayerIds.flatMap((playerId) => data.aliasesByPlayer.get(playerId) ?? []);
+  const aliases = await data.spellings.of(boardPlayerIds);
   await data.spellings.prepare(aliases, boardPlayerNames);
   const checksum = createHash('sha256')
     .update(JSON.stringify([versionId, boardId, [...validPlayerIdsByCell.entries()].sort((a, b) => a[0] - b[0])]))

@@ -42,6 +42,8 @@ export interface FootballerNames {
   spelled?(text: string): readonly string[];
   /** Every way he is written in the spelling list. */
   spellingsOf?(pid: string): readonly string[];
+  /** Whom the spelling list has it for only in a question he answers (`namedInPlace` in name-reader.ts). */
+  inPlace?(text: string): readonly string[];
 }
 
 // The release compares Latin and Georgian letters only and drops any other: "Саро Velmar" would read as "velmar".
@@ -89,7 +91,7 @@ export const footballerNamesOf = (
     rivals: (text, limit) => readerOf(text)?.rivals?.(text, limit) ?? [],
     // By their Latin names, so whatever the script.
     heard: (text) => universe.heard?.(text) ?? [],
-    ...(spellings ? { spelled: (text: string) => spellings.of(text), spellingsOf: (pid: string) => spellings.by(pid) } : {}),
+    ...(spellings ? { spelled: (text: string) => spellings.of(text), spellingsOf: (pid: string) => spellings.by(pid), inPlace: (text: string) => spellings.inPlace(text) } : {}),
     ...(universe.player ? { player: (pid: string) => universe.player!(pid) } : {}),
     ...(arabic ? { arabic: () => arabic() !== null } : {}),
     ...(russian ? { russian: () => russian() !== null } : {}),
@@ -147,7 +149,7 @@ const respacedCache = new WeakMap<FootballerNames, Map<string, readonly string[]
  * decide an answer, so they must not hide somebody else's name from the veto either. Every spacing (addedSpaces) of a
  * text of up to MAX_RESPACED_LETTERS letters, read together.
  */
-function respacedHolders(names: FootballerNames, text: string): readonly string[] {
+export function respacedHolders(names: FootballerNames, text: string): readonly string[] {
   const letters = [...text.normalize('NFC').replace(/[^\p{L}\p{M}\p{N}]+/gu, '')];
   if (letters.length < 2 || letters.length > MAX_RESPACED_LETTERS) return [];
   const key = letters.join('');

@@ -57,6 +57,45 @@ describe('turns and darts', () => {
     }
     // A shared surname with one holder in the category (Yan Zorr) is a thrown dart, not a free answer.
     expect(play(s, 'Zorr').last?.v).toBe('score');
+    // With two holders on the board, the same surname asks "please choose" for free with sorted choices for the active seat only.
+    const bothLegs = [
+      { ...category('a', 'easy'), entries: [...category('a', 'easy').entries, { eid: 'p13', value: 25 }] },
+      category('b', 'medium'), category('c', 'hard'),
+    ];
+    const bothContent: Darts501Content = { pack: { legs: bothLegs, seed: 0 }, boards: bothLegs.map((l) => ({ ...boardFor(l), coverage: new Set([...boardFor(l).coverage, 'p13']) })) };
+    const amb = applyCommand(s, bothContent, me, { type: 'throw', epoch: s.epoch, attempt: s.attempts, text: 'Zorr' }, clock);
+    expect(amb.error).toBeUndefined();
+    expect(amb.state.last?.v).toBe('ambiguous');
+    expect(amb.state.last?.r).toBe('board_surname');
+    expect(amb.state.turn).toBe(me);
+    // Reconnect (JSON round-trip of stored state) keeps choices for the active seat only.
+    const reconnected: Darts501State = JSON.parse(JSON.stringify(amb.state));
+    expect(viewOf(reconnected, bothContent, me, 'en').last?.choices?.map((c) => c.label)).toEqual(['Bo Zorr', 'Yan Zorr']);
+    expect(viewOf(reconnected, bothContent, 1 - me, 'en').last?.choices).toBeUndefined();
+    // Legacy/mixed-version state without `r` (or non-board_surname ambiguity like 'Zorrr') emits NO choices and does not error.
+    const legacy: Darts501State = JSON.parse(JSON.stringify({ ...amb.state, last: { ...amb.state.last!, r: undefined } }));
+    expect(viewOf(legacy, bothContent, me, 'en').last?.choices).toBeUndefined();
+    // Non-board_surname ambiguous answer (0 holders of 'Zorr' on board, p13 uncovered) has no `r` and emits NO choices.
+    const noZorrLegs = [
+      { ...category('a', 'easy'), entries: category('a', 'easy').entries.filter((e) => e.eid !== 'p12') },
+      category('b', 'medium'), category('c', 'hard'),
+    ];
+    const noZorrContent: Darts501Content = { pack: { legs: noZorrLegs, seed: 0 }, boards: noZorrLegs.map((l) => ({ ...boardFor(l), coverage: new Set([...boardFor(l).coverage].filter((id) => id !== 'p13')) })) };
+    const zeroAmb = applyCommand(s, noZorrContent, me, { type: 'throw', epoch: s.epoch, attempt: s.attempts, text: 'Zorr' }, clock);
+    expect(zeroAmb.state.last?.v).toBe('ambiguous');
+    expect(zeroAmb.state.last?.r).toBeUndefined();
+    expect(viewOf(zeroAmb.state, noZorrContent, me, 'en').last?.choices).toBeUndefined();
+    // Time running out while the question is open costs the dart, advances the turn, clears choices, and refuses a late pick.
+    const timedOut = tick(reconnected, reconnected.deadline);
+    expect(timedOut.last?.v).toBe('time');
+    expect(timedOut.turn).toBe(1 - me);
+    expect(viewOf(timedOut, bothContent, me, 'en').last?.choices).toBeUndefined();
+    expect(applyCommand(timedOut, bothContent, me, { type: 'throw', epoch: reconnected.epoch, attempt: reconnected.attempts, text: 'Yan Zorr', pick: 'p12' }, reconnected.deadline).error).toBe('stale_turn');
+    // Picking once scores; a duplicate rapid tap with the same epoch/attempt is rejected (no double scoring).
+    const picked = applyCommand(reconnected, bothContent, me, { type: 'throw', epoch: reconnected.epoch, attempt: reconnected.attempts, text: 'Yan Zorr', pick: 'p12' }, clock);
+    expect(picked.state.last?.v).toBe('score');
+    expect(picked.state.last?.e).toBe('p12');
+    expect(applyCommand(picked.state, bothContent, me, { type: 'throw', epoch: reconnected.epoch, attempt: reconnected.attempts, text: 'Yan Zorr', pick: 'p12' }, clock).error).toBe('stale_turn');
     const once = play(s, 'Aro Bandel');
     const again = say(once, 'Bandel');
     expect(again.state.last?.v).toBe('repeat');

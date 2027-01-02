@@ -6,7 +6,7 @@ import { sql } from '../../db/index.js';
 import { z } from 'zod';
 import { normalizeAnswer } from '../name-reader/name-text.js';
 import { pairTrouble, standsIn } from './harness.content-care.js';
-import { carryOut, FIXED_PER_DAY, tooLateForMaker, undoFix, type Check, type Outcome } from './harness.doubts.fix.js';
+import { carryOut, FIXED_PER_DAY, undoFix, within, type Check, type Outcome } from './harness.doubts.fix.js';
 import { MOST, readWhole, wholeText } from './harness.doubts.items.js';
 import { checksOn, dayOfItem, hasBegun, isOpen, lastCheck, typeOf, whyPerson, wordOf, type CheckRow, type DoubtWord, type Opinion } from './harness.doubts.words.js';
 import { TYPE_NAMES } from './harness.game-shelves.js';
@@ -169,10 +169,10 @@ async function settle(id: string, now: Date): Promise<void> {
 
 /** What HQ's log says of an item both call wrong, never an answer. */
 const tell = (c: { game: string; shelf: string; item_id: string }) => (tx: Db, o: Outcome) => say(tx, `Doubt Checker: ${whereOf(c)}. ${o.state === 'fixed' ? (o.fix?.startsWith('{"way":"answers"') ? 'A name was taken off a list of right answers.' : o.note)
-  : o.state === 'late' || o.state === 'maker' ? o.note : 'Something is wrong there, and a person has to correct it.'}`, o.state === 'fixed' || o.state === 'maker' ? 'info' : 'warn');
-async function fix(id: string, now?: Date): Promise<Outcome | null> {
-  const [c] = await sql<Row[]>`SELECT ${columns} FROM harness.doubt_checks c WHERE id = ${id} AND state = 'wrong'`;
-  return c ? carryOut(c, now, tell(c)) : null;
+  : o.state === 'late' ? o.note : 'Something is wrong there, and a person has to correct it.'}`, o.state === 'fixed' ? 'info' : 'warn');
+async function fix(id: string, now?: Date, outer?: Db): Promise<Outcome | null> {
+  const [c] = await (outer ?? sql)<Row[]>`SELECT ${columns} FROM harness.doubt_checks c WHERE id = ${id} AND state = 'wrong'`;
+  return c ? carryOut(c, now, tell(c), outer) : null;
 }
 
 /** Gives the next doubts to the two, when there is room. */
@@ -239,6 +239,11 @@ export type DecideDoubt = z.infer<typeof decideDoubtBodySchema>;
 const rowOf = (r: CheckRow & { title: string }) => ({ ...wordOf(r), game: r.game, name: nameOf(r), shelf: r.shelf, item: r.item_id, title: r.title });
 export type DoubtRow = ReturnType<typeof rowOf>;
 
+const rowsOf = (where: postgres.PendingQuery<postgres.Row[]>, most = SHOWN, db: Db = sql) => db<Array<CheckRow & { title: string }>>`
+  SELECT c.id, c.state, c.round, c.doubt, c.note, c.opinions, c.decided_by, c.updated_at, c.game, c.shelf, c.item_id, c.title, ${typeOf()} AS type FROM harness.doubt_checks c WHERE ${where} ORDER BY c.updated_at DESC LIMIT ${most}`;
+/** Of `c`: a person's list holds what is still so: an item corrected or taken out since has left it. */
+const stillSo = () => sql`EXISTS (SELECT 1 FROM harness.quality_readings r WHERE r.game = c.game AND r.shelf = c.shelf AND r.item_id = c.item_id AND r.read_at = c.read_at AND ${isOpen(false)} AND NOT r.gone)`;
+
 export const doubtChecker = {
   /** `at`: only for tests; what allows a change is asked by the clock of that moment. */
   async runDue(at?: Date): Promise<void> {
@@ -265,18 +270,20 @@ export const doubtChecker = {
     // Nobody can change a day that has begun.
     const waiting = await sql<Array<{ id: string; shelf: string; item_id: string }>>`SELECT id, shelf, item_id FROM harness.doubt_checks WHERE state IN ('person', 'maker') AND shelf IN ('days', 'show')`;
     await each(waiting.filter((w) => hasBegun(dayOfItem(w.shelf, w.item_id), now)), (id) => sql`UPDATE harness.doubt_checks SET state = 'late', note = 'Its day began before somebody looked at it. ' || note, updated_at = now() WHERE id = ${id} AND state IN ('person', 'maker')`, 'a day that began still waits');
-    // The maker had its time: a board that is asked in a few days is for a person.
-    await each(waiting.filter((w) => !hasBegun(dayOfItem(w.shelf, w.item_id), now) && tooLateForMaker(dayOfItem(w.shelf, w.item_id), now)), (id) => sql`UPDATE harness.doubt_checks SET state = 'person', note = 'The Darts maker has not corrected it, and its day is near.', updated_at = now() WHERE id = ${id} AND state = 'maker'`, 'a board near its day still waits');
+    // An older version left Darts boards to their maker, which never touches a day that has a board.
+    const left = await sql<Array<{ id: string; game: string; shelf: string; item_id: string }>>`SELECT id, game, shelf, item_id FROM harness.doubt_checks WHERE state = 'maker'`;
+    await each(left, (id) => sql.begin(async (t): Promise<void> => {
+      const tx = t as unknown as Db;
+      const note = whyPerson('darts501', 'days') ?? '';
+      const moved = await tx`UPDATE harness.doubt_checks SET state = 'person', note = ${note}, updated_at = now() WHERE id = ${id} AND state = 'maker' RETURNING 1`;
+      if (moved.length) await tell(left.find((c) => c.id === id)!)(tx, { state: 'person', note });
+    }), 'a board an older version left to the maker still waits');
     await start();
     await sql`DELETE FROM harness.doubt_checks WHERE state IN ('dropped', 'late') AND created_at < now() - make_interval(days => ${KEEP_DAYS})`;
   },
 
   /** For HQ: whether it works, what waits for a person, and what it did, the newest first. */
   async status(): Promise<{ on: boolean; perDay: number; agents: number; counts: { waiting: number; checking: number; person: number; maker: number; fine: number; fixed: number; late: number }; person: DoubtRow[]; maker: DoubtRow[]; done: DoubtRow[]; leftOut: string[] }> {
-    const list = (where: postgres.PendingQuery<postgres.Row[]>, most = SHOWN) => sql<Array<CheckRow & { title: string }>>`
-      SELECT c.id, c.state, c.round, c.doubt, c.note, c.opinions, c.decided_by, c.updated_at, c.game, c.shelf, c.item_id, c.title, ${typeOf()} AS type FROM harness.doubt_checks c WHERE ${where} ORDER BY c.updated_at DESC LIMIT ${most}`;
-    // A person's list holds what is still so: an item corrected or taken out since has left it.
-    const stillSo = sql`EXISTS (SELECT 1 FROM harness.quality_readings r WHERE r.game = c.game AND r.shelf = c.shelf AND r.item_id = c.item_id AND r.read_at = c.read_at AND ${isOpen(false)} AND NOT r.gone)`;
     const [on, [run], [open], person, maker, fixed, closed] = await Promise.all([
       checksOn(),
       sql<[{ perDay: number; agents: number; fine: number; fixed: number; late: number }]>`
@@ -284,7 +291,7 @@ export const doubtChecker = {
                count(*) FILTER (WHERE state = 'fine')::int AS fine, count(*) FILTER (WHERE state = 'fixed')::int AS fixed, count(*) FILTER (WHERE state = 'late')::int AS late FROM harness.doubt_checks`,
       sql<[{ all: number; checking: number; person: number; maker: number }]>`
         SELECT count(*)::int AS all, count(*) FILTER (WHERE c.state IN ('checking', 'wrong'))::int AS checking, count(*) FILTER (WHERE c.state = 'person')::int AS person, count(*) FILTER (WHERE c.state = 'maker')::int AS maker FROM harness.quality_readings r ${lastCheck(true, true)} WHERE ${isOpen(true)}`,
-      list(sql`c.state = 'person' AND ${stillSo}`), list(sql`c.state = 'maker' AND ${stillSo}`), list(sql`c.state = 'fixed'`, KEPT_IN_SIGHT), list(sql`c.state IN ('fine', 'late')`),
+      rowsOf(sql`c.state = 'person' AND ${stillSo()}`), rowsOf(sql`c.state = 'maker' AND ${stillSo()}`), rowsOf(sql`c.state = 'fixed'`, KEPT_IN_SIGHT), rowsOf(sql`c.state IN ('fine', 'late')`),
     ]);
     return {
       on, perDay: run.perDay, agents: run.agents, counts: { waiting: open.all - open.checking - open.person - open.maker, checking: open.checking, person: open.person, maker: open.maker, fine: run.fine, fixed: run.fixed, late: run.late },
@@ -293,10 +300,37 @@ export const doubtChecker = {
     };
   },
 
-  /** A person has the last word: it is fine as it reads, it goes out, or what was changed is changed back. */
-  async decide(id: string, { action }: DecideDoubt, by: string, now?: Date): Promise<{ state: string; note: string }> {
+  /** What waits for a person, for a page of its own (harness.editor-pages.ts). `and`: more that has to hold, of `c`. */
+  waiting: async (and: postgres.PendingQuery<postgres.Row[]>): Promise<DoubtRow[]> => (await rowsOf(sql`c.state = 'person' AND ${stillSo()} ${and}`)).map(rowOf),
+  waitingCount: async (and: postgres.PendingQuery<postgres.Row[]>): Promise<number> => (await sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.doubt_checks c WHERE c.state = 'person' AND ${stillSo()} ${and}`)[0]!.n,
+  async asItIs(id: string, db: Db): Promise<DoubtRow | null> { const [r] = await rowsOf(db`c.id = ${id}`, 1, db); return r ? rowOf(r) : null; },
+  /** The item as it reads now, for whoever has to know whether it was changed. */
+  async reads(db: Db, id: string): Promise<string> {
+    const [c] = await db<Array<{ game: string; shelf: string; item_id: string }>>`SELECT game, shelf, item_id FROM harness.doubt_checks WHERE id = ${id}`;
+    const whole = c ? await readWhole(db, c.game, c.shelf, c.item_id) : null;
+    return hash(whole ? wholeText(whole) : '');
+  },
+  /** It keeps waiting for the team, with what somebody says of it in front. */
+  async leave(tx: Db, id: string, says: string): Promise<{ note: string }> {
+    const left = await tx`UPDATE harness.doubt_checks SET note = left(${says} || ' ' || note, 1000), updated_at = now() WHERE id = ${id} AND state = 'person'`;
+    if (left.count === 0) throw new ConflictError('Somebody decided it meanwhile. Load the page again.');
+    return { note: says };
+  },
+  /** Takes a word back that nobody has touched since: it waits for a person again. What was changed in the game is put back first. `was`: the row before it, as JSON. The caller holds the row, and `lockRepairs`. */
+  async putBackIn(tx: Db, id: string, was: string, by: string): Promise<void> {
+    const [c] = await tx<Array<{ state: string }>>`SELECT state FROM harness.doubt_checks WHERE id = ${id}`;
+    if (c?.state === 'fixed') await doubtChecker.decide(id, { action: 'undo' }, by, undefined, tx);
+    const [back] = await tx<Array<Pick<Row, 'game' | 'shelf' | 'item_id' | 'read_at' | 'doubt'>>>`
+      UPDATE harness.doubt_checks c SET state = w.state, decided_by = w.decided_by, note = w.note, fix = w.fix, updated_at = now()
+        FROM jsonb_populate_record(NULL::harness.doubt_checks, ${was}::text::jsonb) w WHERE c.id = ${id} RETURNING c.game, c.shelf, c.item_id, c.read_at::text AS read_at, c.doubt`;
+    await tx`UPDATE harness.quality_readings SET doubt = ${back!.doubt} WHERE game = ${back!.game} AND shelf = ${back!.shelf} AND item_id = ${back!.item_id} AND read_at = ${back!.read_at}::text::timestamptz AND doubt = ''`;
+  },
+
+  /** A person has the last word: it is fine as it reads, it goes out, or what was changed is changed back. `outer`: all of it in a transaction from outside (see carryOut). */
+  async decide(id: string, { action }: DecideDoubt, by: string, now?: Date, outer?: Db): Promise<{ state: string; note: string }> {
+    const db = outer ?? sql;
     if (action === 'undo') {
-      const [c] = await sql<Row[]>`SELECT ${columns} FROM harness.doubt_checks c WHERE id = ${id} AND state = 'fixed'`;
+      const [c] = await db<Row[]>`SELECT ${columns} FROM harness.doubt_checks c WHERE id = ${id} AND state = 'fixed'`;
       if (!c?.fix) throw new ConflictError('Nothing of it can be undone any more. Load the page again.');
       const note = `${by} put it back as it was.`;
       await undoFix(c, by, now, async (tx) => {
@@ -305,23 +339,22 @@ export const doubtChecker = {
         // What was read meanwhile is about the list without the name, and that one is gone.
         if (c.fix?.way === 'answers') await tx`DELETE FROM harness.quality_readings WHERE game = ${c.game} AND shelf = ${c.shelf} AND item_id = ${c.item_id} AND read_at <> ${c.read_at}::text::timestamptz`;
         await say(tx, `Doubt Checker: ${by} put something in ${whereOf(c)} back as it was`);
-      });
+      }, outer);
       return { state: 'fine', note };
     }
-    const [c] = await sql<Array<Pick<Row, 'game' | 'shelf' | 'item_id' | 'read_at'> & { type: string | null }>>`SELECT c.game, c.shelf, c.item_id, c.read_at::text AS read_at, ${typeOf()} AS type FROM harness.doubt_checks c WHERE c.id = ${id}`;
+    const [c] = await db<Array<Pick<Row, 'game' | 'shelf' | 'item_id' | 'read_at'> & { type: string | null }>>`SELECT c.game, c.shelf, c.item_id, c.read_at::text AS read_at, ${typeOf()} AS type FROM harness.doubt_checks c WHERE c.id = ${id}`;
     if (!c) throw new NotFoundError('This doubt is no longer there');
     const byHand = whyPerson(c.game, c.shelf, c.type);
     if (action === 'out' && byHand) throw new ConflictError(byHand);
-    await sql.begin(async (t) => {
-      const tx = t as unknown as Db;
+    await within(outer, async (tx) => {
       const moved = action === 'fine'
         ? await tx`UPDATE harness.doubt_checks SET state = 'fine', decided_by = ${by}, note = ${`${by} says it is fine.`}, updated_at = now() WHERE id = ${id} AND state IN ('person', 'maker') RETURNING 1`
         : await tx`UPDATE harness.doubt_checks SET state = 'wrong', decided_by = ${by}, note = ${`${by} says it is wrong.`}, fix = NULL, updated_at = now() WHERE id = ${id} AND state = 'person' RETURNING 1`;
       if (moved.length === 0) throw new ConflictError('Somebody decided it meanwhile. Load the page again.');
       if (action === 'fine') await closeDoubt(tx, c);
     });
-    if (action === 'out') await fix(id, now);
-    const [after] = await sql<[{ state: string; note: string }]>`SELECT state, note FROM harness.doubt_checks WHERE id = ${id}`;
+    if (action === 'out') await fix(id, now, outer);
+    const [after] = await db<[{ state: string; note: string }]>`SELECT state, note FROM harness.doubt_checks WHERE id = ${id}`;
     return { state: after.state, note: after.note };
   },
 };

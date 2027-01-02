@@ -3,6 +3,7 @@ import type { sql } from '../../db/index.js';
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
 import { addDays, dayNumber } from '../ultimo/ultimo.days.js';
 import { DAY_LOCALES, type DayLocale } from './harness.days.languages.js';
+import { brokenNote, brokenTexts } from '../questions/broken-words.js';
 import { ultimoCategorySchema, unreachableAnswers, type UltimoCategory } from '../ultimo/ultimo.match.js';
 import { keysOf, parseDayFile, publishedKeys, repeatedLists, sameKeys, seedDaysWithin, ULTIMO_CONTENT_LOCK, type CategoryKeys } from '../ultimo/ultimo.seed.js';
 
@@ -118,6 +119,8 @@ export function ultimoCategory(number: number, difficulty: Difficulty, checked: 
   const parsed = ultimoCategorySchema.safeParse({ id: `hq${number}-${slug(checked.title, 60)}`.slice(0, 80), difficulty, title, hint, answers });
   // The issue path names the field; its message could quote an answer, so only the path is kept.
   if (!parsed.success) return fail(`the game's own shape refused it (${[...new Set(parsed.error.issues.map((issue) => issue.path.slice(0, 2).join('.') || 'shape'))].join(', ')})`);
+  const broken = brokenTexts(parsed.data)[0];
+  if (broken) return fail(`${broken.path} is ${brokenNote(broken.words)}`);
   if (unreachableAnswers(parsed.data).length > 0) return fail('an answer has no name a player could type that means it alone');
   return { ok: true, category: parsed.data };
 }

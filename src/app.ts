@@ -15,6 +15,7 @@ import { observeGameplay, gameplayParsed } from './http/middleware/gameplay-timi
 import { config } from './core/config.js';
 import { logger } from './core/logger.js';
 import { AuthorizationError } from './core/errors.js';
+import { isPreviewOrigin } from './core/preview-origin.js';
 import { analyticsMiddleware } from './http/middleware/analytics.middleware.js';
 import { createStoreWebhookRouter, stripe as storeStripe } from './modules/store/index.js';
 import {
@@ -25,7 +26,9 @@ import {
 import { routes } from './http/routes/index.js';
 import { analyticsRelayRoutes } from './http/routes/analytics-relay.routes.js';
 import { appTelemetryRoutes } from './http/routes/app-telemetry.routes.js';
+import { adsDeliveryRoutes } from './http/routes/ads-delivery.routes.js';
 import { mountRouteBodyParsers } from './http/route-body-parsers.js';
+import { loggedPath } from './http/logged-path.js';
 
 export const COMPRESSION_OPTIONS: compression.CompressionOptions = {
   threshold: 1024,
@@ -71,7 +74,7 @@ export function createApp(observe?: import("express").RequestHandler): Express {
   const browserCors = cors({
       origin: (origin, callback) => {
         // Allow requests with no origin (like mobile apps or curl)
-        if (!origin || allowedOrigins.includes(origin) || FIRST_PARTY_ORIGIN.test(origin)) {
+        if (!origin || allowedOrigins.includes(origin) || FIRST_PARTY_ORIGIN.test(origin) || isPreviewOrigin(origin)) {
           callback(null, true);
         } else {
           callback(new AuthorizationError('CORS origin not allowed'));
@@ -105,10 +108,10 @@ export function createApp(observe?: import("express").RequestHandler): Express {
     },
     // Cleaner log messages: "POST /api/v1/auth/login 200 (123ms)"
     customSuccessMessage: (req, res, responseTime) => {
-      return `${req.method} ${req.url} ${res.statusCode} (${Math.round(responseTime as number)}ms)`;
+      return `${req.method} ${loggedPath(req.url)} ${res.statusCode} (${Math.round(responseTime as number)}ms)`;
     },
     customErrorMessage: (req, res, err) => {
-      return `${req.method} ${req.url} ${res.statusCode} - ${err.message}`;
+      return `${req.method} ${loggedPath(req.url)} ${res.statusCode} - ${err.message}`;
     },
     // Successful access logs are high-cardinality telemetry, not operational
     // events. At a few hundred RPS, logging every 2xx at info level exhausted
@@ -156,6 +159,10 @@ export function createApp(observe?: import("express").RequestHandler): Express {
   // Mobile app telemetry: like the relay, its own limits and its own 96 kB parser.
   app.use('/api/v1/app/telemetry', appTelemetryRoutes);
 
+  // QuizBall Ads serving and delivery reports: asked and sent by every match, so their own limits and 16 kB parser too.
+  // Everything else under /api/v1/ads falls through to the routes below.
+  app.use('/api/v1/ads', adsDeliveryRoutes);
+
   // Rate Limiting (disabled in development)
   if (process.env.NODE_ENV !== 'development') {
     // Load-test bypass: skip the limiter only when a NON-PROD env secret is set
@@ -177,8 +184,8 @@ export function createApp(observe?: import("express").RequestHandler): Express {
       max: 300, // 300 requests per window per IP
       standardHeaders: true,
       legacyHeaders: false,
-      // Name suggestions answer from memory and have a limit of their own: a school typing must not use up everyone's.
-      skip: (req) => skipForChaos(req) || (req.method === 'GET' && req.path === '/football-grid/suggest'),
+      // Name suggestions and practice sets answer from memory and have a limit of their own: a school must not use up everyone's.
+      skip: (req) => skipForChaos(req) || (req.method === 'GET' && (req.path === '/football-grid/suggest' || req.path.startsWith('/practice-sets/'))),
       message: {
         code: 'RATE_LIMIT_EXCEEDED',
         message: 'Too many requests, please try again later',

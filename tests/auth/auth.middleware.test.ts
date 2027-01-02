@@ -1,6 +1,8 @@
-import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
+import type { Server } from 'node:http';
+import { afterAll, describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import request from 'supertest';
 import express, { Express, Request, Response } from 'express';
+import { closeServer, listenOnLoopback } from '../http/loopback-server.js';
 import {
   requestIdMiddleware,
   errorHandler,
@@ -22,9 +24,10 @@ import '../setup.js';
 
 describe('Auth Middleware', () => {
   let app: Express;
+  let server: Server;
   beforeEach(() => { verification.unavailable = false; });
 
-  beforeAll(() => {
+  beforeAll(async () => {
     app = express();
     app.use(express.json());
     app.use(requestIdMiddleware);
@@ -40,13 +43,16 @@ describe('Auth Middleware', () => {
 
     // Error handler must be last
     app.use(errorHandler);
+    server = await listenOnLoopback(app);
   });
+
+  afterAll(() => closeServer(server));
 
   describe('Missing Authorization', () => {
     it('should return 401 when Authorization header is missing', async () => {
       const requestId = 'auth-test-missing';
 
-      const response = await request(app)
+      const response = await request(server)
         .get('/protected')
         .set('X-Request-ID', requestId);
 
@@ -65,7 +71,7 @@ describe('Auth Middleware', () => {
     it('should return error when token verification fails', async () => {
       const requestId = 'auth-test-invalid-token';
 
-      const response = await request(app)
+      const response = await request(server)
         .get('/protected')
         .set('X-Request-ID', requestId)
         .set('Authorization', 'Bearer invalid-jwt-token-here');
@@ -76,7 +82,7 @@ describe('Auth Middleware', () => {
     });
     it('returns retryable 503 rather than invalid credentials when verification is unavailable', async () => {
       verification.unavailable = true;
-      const response = await request(app).get('/protected')
+      const response = await request(server).get('/protected')
         .set('Authorization', 'Bearer qa-token').set('X-Request-ID', 'auth-service-outage');
       expect(response.status).toBe(503);
       expect(response.headers['retry-after']).toBe('1');

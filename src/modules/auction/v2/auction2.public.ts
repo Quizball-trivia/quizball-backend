@@ -10,10 +10,15 @@ import {
   auction2TimelineOf,
   type Auction2Timeline,
 } from './auction2.constants.js';
+import type { Auction2PlayerType } from './auction2.player-types.js';
 import { arrangeLine, slotsOf, type Auction2Position } from './auction2.positions.js';
+import { nextHalfTime } from './auction2.engine.js';
+import { packDraftOpen, packDraftSeat } from './auction2.pack-draft.js';
 import { emptySlotsOf, hostSeatOf, isVacant, maxBidFor, minBidFor } from './auction2.rules.js';
 import type {
   Auction2Fixture,
+  Auction2DealClue,
+  Auction2DealPick,
   Auction2LotResolution,
   Auction2LotState,
   Auction2Market,
@@ -29,7 +34,7 @@ import type {
  *
  *  1. A footballer's rating is hidden until he is SOLD. During bidding, and
  *     for a lot that went unsold (the card comes back later), the client gets
- *     the name and face only.
+ *     the name and face only. (`openRatings` lifts this for one reader: see auction2.rating-viewers.)
  *  2. A client must never be able to tell a bot seat from a human one:
  *     `isBot` and `botProfile` never leave the server.
  */
@@ -51,6 +56,8 @@ export interface PublicAuction2Footballer {
   /** The exact position he is known for, and others he also plays. Null/empty: at home anywhere in his line. */
   position: Auction2Position | null;
   altPositions: Auction2Position[];
+  /** What kind of player he is: known before he is sold, like his position. Absent: all-round. */
+  playerType?: Auction2PlayerType;
   /** For a squad member: the slot of his line he stands in (left to right), and whether he plays there. */
   slotIndex?: number;
   slot?: Auction2Position;
@@ -72,6 +79,8 @@ export interface PublicAuction2Seat {
   tier: string | null;
   rp: number | null;
   card?: AuctionPlayer['card'];
+  /** The celebrations it plays when it wins a player, scores or lifts the trophy (absent: none). */
+  moments?: AuctionPlayer['moments'];
   budget: number;
   /** The most this seat can bid on one player right now (budget minus the reserve for its other empty slots). */
   maxBid: number;
@@ -122,6 +131,13 @@ export interface PublicAuction2Lot {
   penalties: Auction2Penalty[];
   /** The silent auction: when the numbers can be written, and who has written one (never how much, until the lot settles: then `bids` holds them all). */
   silent?: { from: string; seatIds: string[] };
+  /** The last deal: `seatId` chooses between a player everyone sees and a mystery player, who is named once he has chosen. */
+  deal?: {
+    seatId: string;
+    named: { footballer: PublicAuction2Footballer; price: number };
+    mystery: { footballer: PublicAuction2Footballer | null; price: number; clues: Auction2DealClue[] };
+    pick: Auction2DealPick | null;
+  };
 }
 
 export interface PublicAuction2Ranking {
@@ -143,6 +159,8 @@ export interface PublicAuction2MatchState {
   formation: FormationName;
   required: Record<PositionGroup, number>;
   category: Auction2MatchCategory | null;
+  /** Ranked: the packs on the table, whose turn it is to block one, and who blocked what. `category` is null until it is over. */
+  packDraft?: PublicAuction2PackDraft;
   /** A table started from a friendly room: no points at stake, and "play again" means a new room, not the ranked queue. */
   friendly?: true;
   rules: {
@@ -182,6 +200,31 @@ export interface PublicAuction2MatchState {
   updatedAt: string;
 }
 
+export interface PublicAuction2PackDraft {
+  packs: { slug: string; title: Record<string, string> }[];
+  /** Seat ids in the order they block. */
+  order: string[];
+  bans: { seatId: string; slug: string }[];
+  /** Whose turn it is; null once the pack is settled. */
+  turnSeatId: string | null;
+  turnStartsAt: string;
+  turnEndsAt: string;
+}
+
+function publicPackDraft(state: Auction2MatchState): PublicAuction2PackDraft | null {
+  const draft = state.packDraft;
+  // Of interest until the auction begins.
+  if (!draft || state.phase !== 'created') return null;
+  return {
+    packs: draft.packs.map(({ slug, title }) => ({ slug, title })),
+    order: draft.order,
+    bans: draft.bans,
+    turnSeatId: packDraftSeat(state)?.seatId ?? null,
+    turnStartsAt: draft.turnStartsAt,
+    turnEndsAt: draft.turnEndsAt,
+  };
+}
+
 /**
  * Everyone's spin is on show, like everyone's squad. What a manager picks stays his until the window closes (the
  * table is not even told who has decided: that would set the bots apart); the deals are public once made.
@@ -217,6 +260,7 @@ export function toPublicAuction2Footballer(
     version: footballer.version ?? null,
     position: footballer.position ?? null,
     altPositions: [...(footballer.altPositions ?? [])],
+    ...(footballer.playerType && footballer.playerType !== 'all_round' ? { playerType: footballer.playerType } : {}),
     ...(options.revealRating && footballer.rating !== undefined ? { rating: footballer.rating } : {}),
     ...(isAcademy(footballer) ? { academy: true } : {}),
   };
@@ -274,6 +318,7 @@ function toPublicSeat(
     tier: seat.tier ?? null,
     rp: seat.rp ?? null,
     ...(seat.card ? { card: seat.card } : {}),
+    ...(seat.moments ? { moments: seat.moments } : {}),
     budget: seat.budget,
     maxBid: maxBidFor(seat),
     emptySlots: getEmptySlots(seat.team),
@@ -298,14 +343,14 @@ function toPublicSeat(
   };
 }
 
-function toPublicLot(lot: Auction2LotState): PublicAuction2Lot {
+function toPublicLot(lot: Auction2LotState, openRatings: boolean): PublicAuction2Lot {
   const sold = lot.resolution === 'sold' || lot.resolution === 'assigned';
   return {
     lotId: lot.lotId,
     lotIndex: lot.lotIndex,
     positionGroup: lot.positionGroup,
     manager: lot.manager ?? null,
-    footballer: toPublicAuction2Footballer(lot.footballer, { revealRating: sold }),
+    footballer: toPublicAuction2Footballer(lot.footballer, { revealRating: sold || openRatings }),
     eligibleSeatIds: [...lot.eligibleSeatIds],
     outSeatIds: [...lot.outSeatIds],
     bids: lot.bids.map((bid) => ({ seatId: bid.seatId, amount: bid.amount })),
@@ -316,6 +361,19 @@ function toPublicLot(lot: Auction2LotState): PublicAuction2Lot {
     ...(lot.clockMs ? { clockMs: lot.clockMs } : {}),
     ...(lot.pricedOutSeatIds?.length ? { pricedOutSeatIds: [...lot.pricedOutSeatIds] } : {}),
     ...(lot.silentFrom ? { silent: { from: lot.silentFrom, seatIds: Object.keys(lot.sealed ?? {}) } } : {}),
+    ...(lot.deal ? {
+      deal: {
+        seatId: lot.deal.seatId,
+        named: { footballer: toPublicAuction2Footballer(lot.deal.named.footballer, { revealRating: sold || openRatings }), price: lot.deal.named.price },
+        mystery: {
+          // Nobody is told who he is while the choice is open, nor an account that sees ratings early.
+          footballer: sold ? toPublicAuction2Footballer(lot.deal.mystery.footballer, { revealRating: true }) : null,
+          price: lot.deal.mystery.price,
+          clues: lot.deal.mystery.clues.map((clue) => ({ ...clue })),
+        },
+        pick: lot.deal.pick ?? null,
+      },
+    } : {}),
     resolution: lot.resolution,
     winnerSeatId: lot.winnerSeatId,
     winningBid: lot.winningBid,
@@ -331,8 +389,12 @@ function toPublicLot(lot: Auction2LotState): PublicAuction2Lot {
  * scoreless, so the client's timetable does not move.
  */
 function publicTournament(state: Auction2MatchState): Auction2Tournament | null {
-  const tournament = state.tournament;
-  if (!tournament || state.phase !== 'tournament' || state.tournamentRevised) return tournament;
+  if (!state.tournament) return null;
+  // What a first half was played from stays on the server.
+  const unsealed = ({ seed: _seed, ...tie }: Auction2Fixture): Auction2Fixture => tie;
+  const tournament = { ...state.tournament, ...(state.tournament.semis ? { semis: state.tournament.semis.map(unsealed) } : {}), final: unsealed(state.tournament.final) };
+  if (state.phase !== 'tournament' || state.tournamentRevised) return tournament;
+  const half = nextHalfTime(state);
   // Every talk that has closed has let one more matchday be seen.
   const cut = auction2TimelineOf(state).changeAfterMatchday + (state.tournamentRevisions ?? 0);
   // The whole league has been shown and only the talk before the final is open: the table is final and so is who plays it.
@@ -341,6 +403,14 @@ function publicTournament(state: Auction2MatchState): Auction2Tournament | null 
     fixtureId: fixture.fixtureId, stage: fixture.stage, matchday: fixture.matchday,
     homeSeatId: fixture.homeSeatId, awaySeatId: fixture.awaySeatId,
     homeGoals: 0, awayGoals: 0, goals: [], penalties: null, winnerSeatId: null, events: [],
+  });
+  // Up to the break of the knockout being played: the second half is only a forecast until the managers have chosen in it.
+  const firstHalf = (tie: Auction2Fixture): Auction2Fixture => ({
+    ...blank(tie),
+    homeGoals: tie.atBreak?.home ?? 0, awayGoals: tie.atBreak?.away ?? 0,
+    goals: tie.goals.filter((goal) => goal.minute <= 45), events: (tie.events ?? []).filter((event) => event.minute <= 45),
+    addedTime: [tie.addedTime?.[0] ?? 0, 0], firstHalfOnly: true,
+    ...(tie.atBreak ? { atBreak: tie.atBreak } : {}), ...(tie.tactics ? { tactics: tie.tactics } : {}), ...(tie.odds ? { odds: tie.odds } : {}), ...(tie.inForm ? { inForm: tie.inForm } : {}),
   });
   return {
     // The provisional seed stays here as well. It could not give the future away in any case: the rest of the
@@ -354,17 +424,18 @@ function publicTournament(state: Auction2MatchState): Auction2Tournament | null 
       seatId: seat.seatId, played: 0, won: 0, drawn: 0, lost: 0, goalsFor: 0, goalsAgainst: 0, points: 0, position: index + 1,
     })),
     // Who reaches the semi-finals is a result too, until the league is over; who wins them, until they are played.
-    ...(tournament.semis ? { semis: tournament.semis.map((tie) => (leagueOver ? blank(tie) : { ...blank(tie), homeSeatId: '', awaySeatId: '' })) } : {}),
+    ...(tournament.semis ? { semis: tournament.semis.map((tie) => (half === 'final' ? tie : half === 'semi' ? firstHalf(tie) : leagueOver ? blank(tie) : { ...blank(tie), homeSeatId: '', awaySeatId: '' })) } : {}),
     // Who reaches the final is a result too, until the league is over (and, with semi-finals, until they are played).
-    final: leagueOver && !tournament.semis ? blank(tournament.final) : { ...blank(tournament.final), homeSeatId: '', awaySeatId: '' },
+    final: half === 'final' ? firstHalf(tournament.final) : leagueOver && !tournament.semis ? blank(tournament.final) : { ...blank(tournament.final), homeSeatId: '', awaySeatId: '' },
     championSeatId: '',
   };
 }
 
-export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuction2MatchState {
+export function toPublicAuction2MatchState(state: Auction2MatchState, options: { openRatings?: boolean } = {}): PublicAuction2MatchState {
   // Guest practice tables: bots are anonymous, so their roster user ids stay server-side too.
   const hideBotIds = state.origin === 'practice';
   const paid = paidBySeat(state);
+  const packDraft = publicPackDraft(state);
   const required = state.seats[0]?.team.formation.required ?? { GK: 0, DEF: 0, MID: 0, FWD: 0 };
   return {
     matchId: state.matchId,
@@ -372,7 +443,8 @@ export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuc
     phase: state.phase,
     formation: state.formation,
     required: { ...required },
-    category: state.category ?? null,
+    category: packDraftOpen(state) ? null : state.category ?? null,
+    ...(packDraft ? { packDraft } : {}),
     ...(state.origin === 'lobby' ? { friendly: true as const } : {}),
     rules: {
       minBid: AUCTION2_MIN_PLAYER_COST,
@@ -383,9 +455,9 @@ export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuc
     },
     seats: state.seats.map((seat) => ({
       ...toPublicSeat(seat, paid.get(seat.seatId) ?? {}, hideBotIds, state.phase === 'tournament' || state.phase === 'finished', state.phase !== 'created'),
-      ...auctionFriendAction(state, seat),
+      ...auctionFriendAction(state, seat, true),
     })),
-    currentLot: state.currentLot ? toPublicLot(state.currentLot) : null,
+    currentLot: state.currentLot ? toPublicLot(state.currentLot, options.openRatings === true) : null,
     lotsPlayed: state.completedLots.length + (state.currentLot ? 1 : 0),
     // Everything still to be signed, the managers included.
     lotsRemaining: state.seats

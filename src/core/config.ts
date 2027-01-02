@@ -112,6 +112,10 @@ const configSchema = z.object({
   DB_READ_ONLY: z.enum(["on", "off", ""]).default("off").transform((val) => val === "on"),
   // Long-running content scripts raise this; the app keeps the 10 s default.
   DB_CONNECT_TIMEOUT_SECONDS: z.coerce.number().int().min(1).max(120).default(10),
+  STALL_RECORDER_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("true")
+    .transform((val) => val !== "false" && val !== "0"),
   DB_WATCHDOG_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
     .default("true")
@@ -424,6 +428,22 @@ const configSchema = z.object({
     .default("false")
     .transform((val) => val === "true" || val === "1"),
   /**
+   * Auction 2.0, on trial (owner 2026-12-31): the league and the final are played chance by chance by the new match
+   * engine. Staging only until the owner has checked it there. Matches keep the engine they were made with.
+   */
+  AUCTION_CHANCE_ENGINE_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /**
+   * Auction 2.0, on trial (owner 2026-12-30): the last manager who needs a player in a line chooses between one he sees
+   * and a mystery player, instead of being handed whoever comes up. Matches keep the rule they were made with.
+   */
+  AUCTION_LAST_DEAL_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /**
    * Auction packs (owner 2026-12-16): with this and REAL_MONEY_ENABLED on, every Auction 2.0 pack outside
    * AUCTION_FREE_PACKS is hosted only by someone who bought it (sold as `auction_pack` store products). Off: every pack
    * is free, as before. Only friendly rooms are gated: ranked, the online queue and practice draw every pack in the rotation.
@@ -619,6 +639,34 @@ const configSchema = z.object({
   // Refresh token cookie max age in milliseconds (default: 7 days)
   REFRESH_TOKEN_MAX_AGE_MS: z.coerce.number().positive().optional(),
 
+  // Who has the whole Dark Arts pack (celebrations and emotes) without buying it, to try it out: user ids, comma
+  // separated. `all` (everybody, guests and computer players too) counts only when NODE_ENV=local. Default: nobody.
+  DARK_ARTS_TESTERS: z.string().optional(),
+
+  // The team's test accounts that hold everything on sale (coins or money) without buying it: user ids, comma
+  // separated. No purchase is recorded for them. Default: nobody.
+  ALL_ITEMS_USER_IDS: z
+    .string()
+    .default("")
+    .transform((value) => value.split(",").map((part) => part.trim().toLowerCase()).filter(Boolean))
+    .pipe(z.array(z.string().uuid()).max(5)),
+
+  // Accounts that see a player's rating from the start of his lot in Auction, before anybody else at the
+  // table does: user ids, comma separated. Default: nobody.
+  AUCTION_RATING_VIEWERS: z
+    .string()
+    .default("")
+    .transform((value) => value.split(",").map((part) => part.trim().toLowerCase()).filter(Boolean))
+    .pipe(z.array(z.string().uuid()).max(5)),
+
+  // Accounts that may ask which accounts are people and which the computer plays: user ids, comma separated.
+  // Default: nobody, and the route answers 404.
+  ACCOUNT_KIND_VIEWERS: z
+    .string()
+    .default("")
+    .transform((value) => value.split(",").map((part) => part.trim().toLowerCase()).filter(Boolean))
+    .pipe(z.array(z.string().uuid()).max(5)),
+
   // Load-testing rate-limit bypass. When set (NON-PROD ONLY), a request whose
   // `x-chaos-bypass` header matches this secret skips the API rate limiter so
   // the chaos harness can drive real RPS. Hard-disabled when NODE_ENV==='prod'.
@@ -756,7 +804,7 @@ const configSchema = z.object({
   ANSWER_CHECK_DAILY_RECALLS: z.coerce.number().int().min(0).default(20_000),
   ANSWER_CHECK_DAILY_SEARCHES: z.coerce.number().int().min(0).default(500),
   /** Sky Shot days kept built ahead from today, every hour, from reviewed questions in the library; 0 = off (HQ builds them). */
-  SKY_SHOT_DAYS_AHEAD: z.coerce.number().int().min(0).max(60).default(14),
+  SKY_SHOT_DAYS_AHEAD: z.coerce.number().int().min(0).max(60).default(30),
   /** Whether checked answers are looked at again and added to the lists by themselves. Off: they wait for HQ. */
   ANSWER_LEARNING_ENABLED: z.enum(['true', 'false']).default('true').transform((value) => value === 'true'),
 

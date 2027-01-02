@@ -5,7 +5,8 @@
  *  free, and edition + position + two stats is enough to look most cards up in a public card database. */
 
 import { randomBytes, randomUUID } from 'node:crypto';
-import { sql } from '../../../../db/index.js';
+import { sql, type TransactionSql } from '../../../../db/index.js';
+import { besideTx } from '../../../../db/beside.js';
 import { markGameplay } from '../../../../core/request-context.js';
 import { logger } from '../../../../core/logger.js';
 import { partnerBegin } from '../../partner-analytics.js';
@@ -237,6 +238,15 @@ function snapshotOf(row: FifaCardRow): CardSnapshot {
   };
 }
 
+/** Whether HQ stores this game's days a month ahead. When that cannot be read the start goes on as if it did not. */
+const hqStoresDays = (tx: Db): Promise<boolean> => besideTx(tx as unknown as TransactionSql, async (sp) => {
+  const [row] = await asSql(sp)<{ yes: boolean }[]>`SELECT value = 'true'::jsonb AS yes FROM harness.policies WHERE key = 'days.card-detective.store'`;
+  return row?.yes === true;
+}, (err) => {
+  logger.warn({ err }, 'Partner Card Detective: the switch of HQ could not be read, taken as off');
+  return false;
+});
+
 /**
  * 10 cards with the daily's difficulty mix, never a player in an existing public Card Detective or FIFA Cards set of
  * yesterday, today or later (UTC) — those answers are public on quizball.io — preferring cards this player has not
@@ -245,6 +255,7 @@ function snapshotOf(row: FifaCardRow): CardSnapshot {
  * the start transaction, so a failed lookup refuses the start without using a play.
  */
 async function dealCards(tx: Db, playerId: string): Promise<CardState[]> {
+  const stored = await hqStoresDays(tx);
   const candidates = await tx<(Omit<FifaCardCandidate, 'last_served_day'>)[]>`
     WITH public_cards AS MATERIALIZED (
       SELECT regexp_replace(lower(pc.name), '[^a-z0-9]', '', 'g') AS folded_name, pc.accepted, pc.photo_id
@@ -252,6 +263,8 @@ async function dealCards(tx: Db, playerId: string): Promise<CardState[]> {
       WHERE pc.id IN (
         SELECT unnest(card_ids) FROM daily_card_detective_sets
         WHERE challenge_day >= (clock_timestamp() AT TIME ZONE 'UTC')::date - 1
+          -- HQ stores this game's days a month ahead: then only those around today are kept apart.
+          AND (challenge_day <= (clock_timestamp() AT TIME ZONE 'UTC')::date + 1 OR NOT ${stored}::boolean)
         UNION
         SELECT unnest(card_ids) FROM daily_fifa_card_sets
         WHERE challenge_day >= (clock_timestamp() AT TIME ZONE 'UTC')::date - 1

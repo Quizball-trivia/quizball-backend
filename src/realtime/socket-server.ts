@@ -1,9 +1,12 @@
+import { toxicOnSale } from '../modules/emotes/bot-emotes.js';
 import { NATIVE_ORIGIN } from '../http/native-origin.js';
 import { joinLegacyRooms } from './client-games.js';
 import { registerFootballGridHandlers } from './handlers/football-grid.handler.js';
 import { registerZoneMatchHandlers } from './handlers/zone-match.handler.js';
 import { zoneMatchMatchmakingService } from './services/zone-match-matchmaking.service.js';
+import { measureTravel } from './socket-travel.js';
 import { LATE_ANSWER_MS } from '../modules/room/games/zone-match/engine/zoneMatch.machine.js';
+import { onZoneCategoriesChanged, zoneCategoryCatalog } from '../modules/room/games/zone-match/zone-match.categories.js';
 import { releaseZoneMatchBots, takeOverZoneMatchBots } from '../modules/room/games/zone-match/zone-match.bot.js';
 import { partyCompletionDbTaskLimiter } from './party-completion-work.js';
 import { isRetired } from './serving-servers.js';
@@ -27,6 +30,7 @@ import type { Server as HttpServer } from 'http';
 import { Server, type Socket } from 'socket.io';
 import { createAdapter } from '@socket.io/redis-adapter';
 import { config } from '../core/config.js';
+import { PREVIEW_ORIGINS } from '../core/preview-origin.js';
 import { logger } from '../core/logger.js';
 import { initRedisClients } from './redis.js';
 import { socketAuthMiddleware, type SocketAuthData } from './socket-auth.js';
@@ -38,7 +42,8 @@ import {
   stopPartnerRankedReconciler,
 } from '../modules/partners/games/ranked/ranked-realtime.js';
 import { registerFriendsHandlers } from './handlers/friends.handler.js';
-import { recordLastSeen } from './friend-presence.js';
+import { ONLINE_USERS_KEY, recordLastSeen } from './friend-presence.js';
+import { ONLINE_SWEEP_MS, sweepOnlineUsers } from './online-users-sweep.js';
 import { registerLobbyHandlers } from './handlers/lobby.handler.js';
 import { registerDraftHandlers } from './handlers/draft.handler.js';
 import { registerMatchHandlers } from './handlers/match.handler.js';
@@ -142,7 +147,6 @@ export type QuizballServer = Server<
   SocketAuthData
 >;
 
-const ONLINE_COUNT_KEY = 'presence:online_users';
 const PRESENCE_LOCK_TTL_MS = 3000;
 const ONLINE_COUNT_DEBOUNCE_MS = 250;
 const ONLINE_COUNT_REFRESH_MS = 10000;
@@ -214,6 +218,7 @@ export const SOCKET_COMPRESSION_CONFIG = {
 
 let onlineCountDebounceTimer: NodeJS.Timeout | null = null;
 let onlineCountRefreshTimer: NodeJS.Timeout | null = null;
+let onlineSweepTimer: NodeJS.Timeout | null = null;
 let onlineCountInFlight = false;
 let lastBroadcastOnlineCount: number | null = null;
 const connectStateBatcher = new ConnectStateBatcher(
@@ -252,7 +257,7 @@ async function trackUserOnline(userId: string): Promise<void> {
   const redis = getRedisClient();
   if (!redis) return;
   try {
-    await redis.sAdd(ONLINE_COUNT_KEY, userId);
+    await redis.sAdd(ONLINE_USERS_KEY, userId);
   } catch (error) {
     logger.warn({ error, userId }, 'Failed to track user online in Redis');
   }
@@ -286,7 +291,7 @@ export async function trackUserOffline(io: Pick<QuizballServer, 'in'>, userId: s
     // Only remove if user has no other connected sockets
     const userSockets = await io.in(`user:${userId}`).fetchSockets();
     if (userSockets.length === 0) {
-      await Promise.all([redis.sRem(ONLINE_COUNT_KEY, userId), member ? recordLastSeen(userId) : undefined]);
+      await Promise.all([redis.sRem(ONLINE_USERS_KEY, userId), member ? recordLastSeen(userId) : undefined]);
     }
   } catch (error) {
     logger.warn({ error, userId }, 'Failed to track user offline in Redis');
@@ -299,7 +304,7 @@ async function getOnlineUserCount(): Promise<number> {
   const redis = getRedisClient();
   if (!redis) return 0;
   try {
-    return await redis.sCard(ONLINE_COUNT_KEY);
+    return await redis.sCard(ONLINE_USERS_KEY);
   } catch (error) {
     logger.warn({ error }, 'Failed to get online user count from Redis');
     return 0;
@@ -637,6 +642,11 @@ export function buildRealtimeTimerHandlers(): RealtimeTimerHandlers {
       if (payload.kind !== 'zone_match_matchmaking_fallback') return;
       await zoneMatchMatchmakingService.handleFallbackTimer(server, payload.searchId, payload.userId);
     },
+    // (Its own kind: a server from before partners' Kick Off must never seat such a search in a Quizball match.)
+    partner_kick_off_fallback: async (server, payload: RealtimeTimerPayload) => {
+      if (payload.kind !== 'partner_kick_off_fallback') return;
+      await zoneMatchMatchmakingService.handleFallbackTimer(server, payload.searchId, payload.userId, true);
+    },
     football_grid_bot_action: async (server, payload: RealtimeTimerPayload) => {
       if (payload.kind !== 'football_grid_bot_action') return;
       await footballGridRealtimeService.handleBotActionTimer(server, payload);
@@ -748,6 +758,7 @@ export async function stopSharedWork(): Promise<void> {
 /** Stops every realtime loop this server still runs, once its players are gone. */
 export async function stopRealtimeLoops(): Promise<void> {
   if (onlineCountRefreshTimer) clearInterval(onlineCountRefreshTimer);
+  if (onlineSweepTimer) clearInterval(onlineSweepTimer);
   if (onlineCountDebounceTimer) clearTimeout(onlineCountDebounceTimer);
   footballGridSettlementService.stop();
   footballGridMaintenanceService.stop();
@@ -770,7 +781,7 @@ export function socketWorkPending(): boolean {
 export async function initSocketServer(httpServer: HttpServer): Promise<QuizballServer> {
   const io: QuizballServer = new Server(httpServer, {
     cors: {
-      origin: [NATIVE_ORIGIN, ...(config.CORS_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean)],
+      origin: [NATIVE_ORIGIN, ...(config.CORS_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean), ...PREVIEW_ORIGINS],
       credentials: true,
       // Only matters for the HTTP polling fallback (clients are websocket-only
       // today): cache preflight verdicts instead of the 5s browser default.
@@ -823,6 +834,8 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
     });
   });
 
+  onZoneCategoriesChanged(() => { io.serverSideEmit('zone:categories_changed'); });
+  io.on('zone:categories_changed', () => { zoneCategoryCatalog.forget(); });
   io.on('zone:bots_released', (seats) => {
     if (!isRetired()) takeOverZoneMatchBots(io, seats);
   });
@@ -871,7 +884,9 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
   startWlRewardsWorker();
   scheduleBootAuctionTimerRearm(io);
   auction2LifecycleService.startUnsavedSweep(io);
-  void auction2LifecycleService.rearmOnBoot().catch((error) => {
+  // Known before the first match asks: that one is dealt while others wait.
+  void toxicOnSale();
+  void auction2LifecycleService.rearmOnBoot(io).catch((error) => {
     logger.warn({ error }, 'Auction 2.0 boot timer re-arm failed');
   });
   void footballGridRealtimeService.rearmActiveMatches().catch((error) => {
@@ -892,6 +907,13 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
     void emitOnlineCount(io);
   }, ONLINE_COUNT_REFRESH_MS);
   onlineCountRefreshTimer.unref();
+  if (onlineSweepTimer) clearInterval(onlineSweepTimer);
+  onlineSweepTimer = setInterval(() => {
+    void sweepOnlineUsers(io, (userId) => trackUserOffline(io, userId, false)).catch((error) => {
+      logger.warn({ error }, 'Online users sweep failed');
+    });
+  }, ONLINE_SWEEP_MS);
+  onlineSweepTimer.unref();
 
   io.use(socketAuthMiddleware);
 
@@ -930,6 +952,7 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
     registerDevHandlers(io, socket);
     registerWlHandlers(io, socket);
 
+    measureTravel(socket);
     socket.on('connection:ping', (payload, ack) => {
       ack?.({
         sentAt: Number(payload?.sentAt ?? Date.now()),

@@ -24,7 +24,7 @@ const { wlSourcesTakenElsewhere, wlInsertTournamentSlots } = await import('../..
 
 const LANGS = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
 const OWN: Record<string, string> = { ka: 'მთვარე', ru: 'Луна', el: 'Φεγγάρι', ar: 'القمر' };
-const L = (en: string) => Object.fromEntries(LANGS.map((l) => [l, OWN[l] ? `${OWN[l]} ${en}` : en]));
+const L = (en: string) => Object.fromEntries(LANGS.map((l) => [l, OWN[l] ? `${OWN[l]} “${en}”` : en]));
 const CAT = '77777777-7777-4777-8777-777777777777';
 const category = { id: CAT, name: L('Moon League'), imageUrl: null, icon: null };
 const OPTIONS = ['Crater City', 'Dust United', 'Orbit Town', 'Rover FC'];
@@ -129,6 +129,50 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     await answer(both);
     await contentCare.runDue();
     expect(await isOn('live-3')).toBe(false);
+  });
+
+  it('asks a few copies a day before others because they read differently from their question, and says of the checkers nothing by them', async () => {
+    const policy = (key: string, value: unknown) => db.sql`UPDATE harness.policies SET value = ${db.sql.json(value as never)} WHERE key = ${key}`;
+    await contentCare.runDue();
+    await answer(() => undefined);
+    await contentCare.runDue();
+    await answer(() => undefined);
+    const hashes = new Map((await db.sql<Array<{ item_id: string; payload: Record<string, unknown> }>>`SELECT item_id, payload FROM room_pool WHERE game = 'zone_match' AND enabled`).map((r) => [r.item_id, contentHash(r.payload)]));
+    const list = ['live-7', 'live-8', 'live-9', 'live-10', 'live-11'];
+    for (const [i, id] of list.entries()) await db.sql`INSERT INTO harness.kick_off_copies (item_id, question_id, of_bank, ask, found, says, languages, content_hash, found_at) VALUES (${id}, gen_random_uuid(), true, ${i === 1}, ${i === 4 ? 'wording' : i === 1 ? 'answer' : 'texts'}, 'x', ${i === 4 ? [] : i === 2 ? ['en'] : ['ka']}::text[], ${hashes.get(id)!}, clock_timestamp())`;
+    type AskedRow = { id: string; listed?: boolean };
+    const asked = async () => (await db.sql<Array<{ asked: AskedRow[] }>>`SELECT asked FROM harness.content_rounds ORDER BY number DESC LIMIT 1`)[0]!.asked.filter((a) => a.listed).map((a) => a.id);
+    try {
+      // Off, or only looking: nobody is asked before others.
+      await policy('copies.checks_per_day', 4);
+      await contentCare.runDue();
+      expect(await asked()).toEqual([]);
+      await answer(() => undefined);
+      await db.sql`UPDATE harness.kick_off_copies SET found_at = clock_timestamp() + CASE item_id WHEN 'live-10' THEN 1 WHEN 'live-11' THEN 2 WHEN 'live-9' THEN 3 WHEN 'live-8' THEN 4 ELSE 0 END * interval '1 millisecond'`;
+      await policy('copies.mode', 'on');
+      await contentCare.runDue();
+      // The one whose right answer reads differently first, then the English one, though they were found last, and no more than four that day.
+      const four = ['live-7', 'live-8', 'live-9', 'live-11'];
+      expect((await asked()).sort()).toEqual([...four].sort());
+      // All four found wrong by one checker: of twelve that would look like a broken checker, had they been drawn.
+      const before = await db.sql`SELECT item_id, payload FROM room_pool WHERE item_id = ANY(${list}::text[]) ORDER BY 1`;
+      await answer((checker, q) => (four.includes(q.id) && checker === 'codex' ? { translations: [{ lang: 'tr', problem: 'asks about another cup' }] } : undefined));
+      // The last one still waits, but not today.
+      await db.sql`UPDATE harness.kick_off_copies SET found_at = clock_timestamp() WHERE item_id = 'live-10'`;
+      await contentCare.runDue();
+      expect((await last())!.status).toBe('done');
+      expect(await asked()).toEqual([]);
+      expect(await db.sql`SELECT item_id, payload FROM room_pool WHERE item_id = ANY(${list}::text[]) ORDER BY 1`).toEqual(before);
+      // The next day the last one has its turn; the four that were read do not come up again for this.
+      await db.sql`UPDATE harness.content_rounds SET created_at = created_at - interval '1 day'`;
+      await answer(() => undefined);
+      await db.sql`UPDATE harness.kick_off_copies SET found_at = CASE item_id WHEN 'live-10' THEN clock_timestamp() ELSE found_at - interval '2 days' END`;
+      await contentCare.runDue();
+      expect(await asked()).toEqual(['live-10']);
+    } finally {
+      await policy('copies.mode', 'off');
+      await db.sql`DELETE FROM harness.kick_off_copies`;
+    }
   });
 
   it('checks a number question blind: added only when both checkers find our number themselves', async () => {
@@ -251,6 +295,30 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
       await db.sql`DELETE FROM harness.items WHERE contract_version = 9902`; await db.sql`DELETE FROM harness.contracts WHERE version = 9902`;
       await db.sql`DELETE FROM questions WHERE category_id = ANY(${cats}::uuid[])`; await db.sql`DELETE FROM categories WHERE id = ANY(${cats}::uuid[])`;
     }
+  });
+
+  it.each(['by a person, in the checkers’ window', 'on its own page', 'deleted'])('a copy whose question was taken off meanwhile (%s) does not go in, also when a load of the pool put it on the list again', async (how) => {
+    const id = randomUUID();
+    const copy = `zq-${createHash('sha256').update(id).digest('hex').slice(0, 16)}`;
+    const payload = { id: copy, category, prompt: L('Which harbour side won the drowned cup?'), options: OPTIONS.map(L), correctIndex: 2 };
+    try {
+      if (how !== 'deleted') await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}::uuid, ${CAT}::uuid, 'mcq_single', 'easy', 'archived', ${db.sql.json(payload.prompt)})`;
+      if (how.startsWith('by a person')) await db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, off_at, off_reason, off_by) VALUES (${id}::uuid, now(), now(), now(), 'Taken out by Ada', 'Ada')`;
+      await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags, enabled) VALUES ('zone_match', ${copy}, 'easy', 'f-off', ${db.sql.json(payload)}, ARRAY['mcq'], false)`;
+      await db.sql`INSERT INTO content_pending (game, item_id, content_hash) VALUES ('zone_match', ${copy}, ${contentHash(payload)})`;
+      await contentCare.runDue(); await answer(() => undefined); await contentCare.runDue();
+      expect((await db.sql`SELECT enabled FROM room_pool WHERE item_id = ${copy}`)[0]!.enabled).toBe(false);
+      expect((await db.sql<Array<{ result: { turnedDown: number } }>>`SELECT result FROM harness.content_rounds WHERE status = 'done' ORDER BY number DESC LIMIT 1`)[0]!.result).toMatchObject({ added: 0, turnedDown: 1 });
+    } finally { await db.sql`DELETE FROM harness.question_watch WHERE question_id = ${id}::uuid`; }
+  });
+
+  it('one that was written for Kick Off never had a question, and goes in', async () => {
+    const copy = 'zq-00000000000000aa';
+    const payload = { id: copy, category, prompt: L('Which harbour side won the floating cup?'), options: OPTIONS.map(L), correctIndex: 2, source: 'Written by the moon desk' };
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags, enabled) VALUES ('zone_match', ${copy}, 'easy', 'f-written', ${db.sql.json(payload)}, ARRAY['mcq'], false)`;
+    await db.sql`INSERT INTO content_pending (game, item_id, content_hash) VALUES ('zone_match', ${copy}, ${contentHash(payload)})`;
+    await contentCare.runDue(); await answer(() => undefined); await contentCare.runDue();
+    expect(await isOn(copy)).toBe(true);
   });
 
   it('opens a category being prepared only when it has its picture and a name in every language', async () => {
@@ -567,6 +635,33 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     expect(await db.sql`SELECT 1 FROM room_pool WHERE NOT enabled AND item_id LIKE 'live-%'`).toHaveLength(0);
   });
 
+  it('goes on after a few objections that came together, takes nothing off in that round, and says so when it does stop itself', async () => {
+    const { readStoppedChecks } = await import('../../src/modules/harness/harness.output.js');
+    const stopped = () => readStoppedChecks(db.sql as never);
+    await contentCare.runDue();
+    const [{ asked }] = await db.sql<Array<{ asked: Array<{ id: string; candidate?: unknown }> }>>`SELECT asked FROM harness.content_rounds WHERE status = 'checking'`;
+    const live = asked.filter((a) => !a.candidate).map((a) => a.id);
+    const bad = new Set(live.slice(0, Math.floor(live.length * 0.4)));
+    // Both object to four in ten: too many to act on, too few to call a checker broken.
+    await answer((_, q) => (bad.has(q.id) ? { verdict: 'wrong' } : undefined));
+    await contentCare.runDue();
+    const done = await last();
+    expect(done).toMatchObject({ status: 'done', result: { switchedOff: 0, added: 0, turnedDown: 0, careful: expect.stringContaining('live questions'), score: { of: live.length, off: bad.size } } });
+    expect((await contentCare.status()).on).toBe(true);
+    expect(await db.sql`SELECT 1 FROM room_pool WHERE NOT enabled AND item_id LIKE 'live-%'`).toHaveLength(0);
+    expect(await stopped()).toEqual([]);
+    // Off by a person: no alarm.
+    await contentCare.switchOn(false, 'Milo');
+    expect(await stopped()).toEqual([]);
+    await contentCare.switchOn(true, 'Milo');
+    await db.sql`UPDATE harness.policies SET value = '100'::jsonb WHERE key = 'content_check.zone_match.per_day'`;
+    await contentCare.runDue();
+    await answer((checker) => (checker === 'codex' ? { verdict: 'wrong' } : undefined));
+    await contentCare.runDue();
+    expect(await last()).toMatchObject({ status: 'held' });
+    expect(await stopped()).toMatchObject([{ game: 'zone_match', name: 'Kick Off daily check', error: expect.stringContaining('codex') }]);
+  });
+
   it('does not hold itself because one checker repeats its doubts about the questions it asks again on purpose', async () => {
     for (let n = 12; n < 20; n += 1) {
       const payload = { id: `live-${n}`, category, prompt: L(`Which moon club won invented trophy number ${n} of ${'mnopqrst'[n - 12]!.repeat(5)}?`), options: OPTIONS.map(L), correctIndex: n % 4 };
@@ -651,11 +746,11 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     const [{ payload: was }] = await db.sql<Array<{ payload: Record<string, unknown> }>>`SELECT payload FROM room_pool WHERE item_id = 'live-5'`;
     await kickOffHq.setEnabled('live-5', false, 'Ann', await hashOf('live-5'), await revOf('live-5'));
     // A load rewrites it while it is off: the history of the old wording does not vouch for the new one.
-    await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{prompt,en}', '"Which moon club won the invented Ember Cup?"') WHERE item_id = 'live-5'`;
+    await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{prompt}', ${db.sql.json(L('Which moon club won the invented Ember Cup?'))}) WHERE item_id = 'live-5'`;
     await expect(kickOffHq.setEnabled('live-5', true, 'Ann', await hashOf('live-5'), await revOf('live-5'))).rejects.toThrow('never live');
     // The old wording back: that very version was live, so it may go back on.
     await db.sql`UPDATE room_pool SET payload = ${db.sql.json(was as never)} WHERE item_id = 'live-5'`;
-    await expect(kickOffHq.setEnabled('live-5', true, 'Ann', await hashOf('live-5'), await revOf('live-5'))).resolves.toEqual({ id: 'live-5', enabled: true });
+    await expect(kickOffHq.setEnabled('live-5', true, 'Ann', await hashOf('live-5'), await revOf('live-5'))).resolves.toMatchObject({ id: 'live-5', enabled: true });
   });
 
   it('forgets an objection once the question is rewritten or a person has kept it', async () => {
@@ -715,6 +810,29 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     const [{ asked }] = await db.sql<Array<{ asked: Array<{ id: string }> }>>`SELECT asked FROM harness.content_rounds WHERE status = 'checking'`;
     expect(asked.map((a) => a.id)).toEqual(['live-5']);
     await db.sql`UPDATE harness.policies SET value = '100'::jsonb WHERE key = 'content_check.zone_match.per_day'`;
+  });
+
+  it('asks GPT again first about one a second Claude read in its place, when its account has room', async () => {
+    await db.sql`UPDATE harness.policies SET value = '2'::jsonb WHERE key = 'content_check.zone_match.per_day'`;
+    // Its id is one of the one in twenty.
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', 'live-30', 'easy', 'fp-30', ${db.sql.json({ id: 'live-30', category, prompt: L('Which moon club won the thirtieth invented cup?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
+    for (const r of await db.sql<Array<{ item_id: string; payload: Record<string, unknown> }>>`SELECT item_id, payload FROM room_pool WHERE game = 'zone_match'`) for (const checker of ['codex', 'claude']) {
+      await db.sql`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how, checked_at) VALUES ('zone_match', ${r.item_id}, ${checker}, 'claude-x', ${contentHash(r.payload)}, 'ok', 'known', now() - make_interval(days => ${r.item_id === 'live-30' ? 1 : 5}))`;
+    }
+    await db.sql`UPDATE harness.accounts SET status = 'active', reserved_for_people = false, blocked_until = NULL, windows = ${db.sql.json({ seven_day: { status: 'allowed', utilization: 0.2, resets_at: new Date(Date.now() + 9e7).toISOString(), seen_at: new Date().toISOString(), waits: [] } })} WHERE provider = 'codex'`;
+    // train-5a OFF parity: with hurt.auto OFF, priorities are unchanged (no again flag).
+    await db.sql`UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'hurt.auto'`;
+    await contentCare.runDue();
+    const [{ asked: offAsked }] = await db.sql<Array<{ asked: Array<{ id: string; again?: boolean }> }>>`SELECT asked FROM harness.content_rounds WHERE status = 'checking'`;
+    expect(offAsked.some((a) => a.again)).toBe(false);
+    await db.sql`DELETE FROM harness.content_rounds`;
+    await db.sql`UPDATE harness.policies SET value = 'true'::jsonb WHERE key = 'hurt.auto'`;
+    await contentCare.runDue();
+    const [{ asked }] = await db.sql<Array<{ asked: Array<{ id: string; again?: boolean }> }>>`SELECT asked FROM harness.content_rounds WHERE status = 'checking'`;
+    expect([asked.length, asked.find((a) => a.again)?.id]).toEqual([2, 'live-30']);
+    await db.sql`UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'hurt.auto'`;
+    await db.sql`UPDATE harness.policies SET value = '100'::jsonb WHERE key = 'content_check.zone_match.per_day'`;
+    await db.sql`UPDATE harness.accounts SET windows = '{}'::jsonb WHERE provider = 'codex'`;
   });
 
   it('keeps a second live copy of the same wording off, whoever switches it on', async () => {

@@ -13,7 +13,7 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; }, withStat
 vi.mock('../../src/modules/hq/index.js', () => ({ hqService: { actingMember: member } }));
 const url = process.env.WISHES_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
-const { contentWishes } = await import('../../src/modules/harness/harness.wishes.js');
+const { contentWishes, tooFewBoards } = await import('../../src/modules/harness/harness.wishes.js');
 const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
 const { bringForward } = await import('../../src/modules/harness/harness.wishes.days.js');
 const { answerAdds } = await import('../../src/modules/harness/harness.answer-adds.js');
@@ -125,6 +125,25 @@ describe.skipIf(!url)('asking for content, from the database', { timeout: 60_000
     expect(await db.sql.begin((tx) => answerAdds.write(tx as never, { ...change, at: 'sp-nowhere' }, 'remove'))).toBeNull();
   });
 
+  it('leaves a day that was put right and can be undone where it is, whichever of the two it would be', async () => {
+    const [wish] = await db.sql<[{ id: string }]>`INSERT INTO harness.day_wishes (game, market, amount, requested_by) VALUES ('shared-player', 'tr', 1, 'Ann') RETURNING id`;
+    for (let i = 0; i < 6; i += 1) await db.sql`INSERT INTO shared_player_days (day, number, content_version, pairs) VALUES (${day(i)}, ${50 + i}, ${i + 1}, '{"pairs":[]}')`;
+    await db.sql`INSERT INTO harness.day_wish_days (game, day, wish_id) VALUES ('shared-player', ${day(5)}, ${wish.id})`;
+    const right = (n: number) => db.sql`INSERT INTO harness.replaced_days (game, day, number, content_version, content, kept, new_version, plan) VALUES ('shared-player', ${day(n)}, ${50 + n}, 99, '{}', '{}', ${n + 1}, 'invented')`;
+    const go = async () => {
+      await db.sql.begin((tx) => bringForward(tx as never, 'shared-player', 'shared_player_days', TODAY, [day(5)]));
+      return (await db.sql<Array<{ v: number }>>`SELECT content_version::int AS v FROM shared_player_days ORDER BY day`).map((r) => r.v);
+    };
+    try {
+      // The new day itself has such a record: nothing moves.
+      await right(5);
+      expect(await go()).toEqual([1, 2, 3, 4, 5, 6]);
+      // The day it would have taken has one: the next takes its place.
+      await db.sql`UPDATE harness.replaced_days SET day = ${day(3)}, new_version = 4`;
+      expect(await go()).toEqual([1, 2, 3, 4, 6, 5]);
+    } finally { await db.sql`DELETE FROM harness.replaced_days WHERE plan = 'invented'`; }
+  });
+
   it('leaves the made day of a cancelled wish alone, and moves what the Answer Tester keeps of a Tic Tac Toe day', async () => {
     for (let i = 0; i < 8; i += 1) await db.sql`INSERT INTO grid_daily_days (day, number, content_version, board) VALUES (${day(i)}, ${10 + i}, ${i + 1}, ${db.sql.json({ boardId: randomUUID(), checksum: `sum-${i}` })})`;
     const wish = async (state: string, on: string) => {
@@ -178,6 +197,61 @@ describe.skipIf(!url)('asking for content, from the database', { timeout: 60_000
     expect((await contentWishes.desk()).asked[0]).toMatchObject({ status: 'done', ready: 2, plain: 1 });
     expect(rows[3]).toEqual({ day: day(3), id: home });
     expect(new Set(rows.map((r) => r.id)).size).toBe(7);
+  });
+
+  it('does not publish a reservation a dead run left behind when its board, or the whole release, was switched off since', async () => {
+    const [release, other] = [randomUUID(), randomUUID()];
+    for (const [i, id] of [release, other].entries()) await db.sql`INSERT INTO football_grid_content_releases (id, version, status, alias_version, resolver_policy_version, manifest_checksum, approved_by, approved_at, published_at) VALUES (${id}, ${9_200 + i}, 'published', '1', '1', ${`${i}`.repeat(64)}, 'test', now(), now())`;
+    await db.sql`DELETE FROM football_grid_boards`;
+    const board = async (i: number, of = release) => {
+      const checksum = `zorq-dead-${String(i).padStart(30, '0')}`;
+      const [b] = await db.sql<[{ id: string }]>`INSERT INTO football_grid_boards (release_id, version, row_criteria, column_criteria, difficulty, familiarity_score, canonical_checksum, approved_by, published_at, theme)
+        VALUES (${of}, 1, ${Array.from({ length: 3 }, () => randomUUID())}::uuid[], ${Array.from({ length: 3 }, () => randomUUID())}::uuid[], 'easy', ${90 - i}, ${checksum}, 'test', now(), 'european') RETURNING id`;
+      await db.sql`INSERT INTO football_grid_board_difficulty (board_id, answers, correct, predicted_rate, score, weakest_cell_index, weakest_cell_rate, basis, suggested, verdict, cells) VALUES (${b.id}, 10, 8, 0.8, 0.8, 0, 0.5, 'predicted', 'easy', 'keep', '[]')`;
+      return { id: b.id, checksum };
+    };
+    const [off, gone, back, ...good] = [await board(1), await board(2, other), await board(3), await board(4), await board(5), await board(6)];
+    await set('days.grid-daily.ahead', 3);
+    for (const [n, b] of [off, gone, back].entries()) await db.sql`INSERT INTO grid_daily_days (day, number, content_version, board) VALUES (${day(n + 1)}, ${20 + n}, ${n + 1}, ${db.sql.json({ boardId: b!.id, checksum: b!.checksum, reserved: 'zorq-dead' })})`;
+    const say = (of: string, id: string | null, action: string, at: number) => db.sql`INSERT INTO football_grid_content_quarantines (release_id, board_id, action, reason, actor, created_at) VALUES (${of}, ${id}, ${action}, 'zorq', 'test', now() + ${`${at} seconds`}::interval)`;
+    await say(release, off!.id, 'disable', 0); await say(other, null, 'disable', 0);
+    // This one was switched off and on again: it is as good as ever.
+    await say(release, back!.id, 'disable', 0); await say(release, back!.id, 'enable', 1);
+    try {
+      await drawnDays.build('grid-daily', 'test');
+      const now = await db.sql<Array<{ day: string; id: string; reserved: boolean }>>`SELECT day::text AS day, board->>'boardId' AS id, jsonb_exists(board, 'reserved') AS reserved FROM grid_daily_days ORDER BY day`;
+      expect(now.map((d) => [d.day, d.reserved])).toEqual([0, 1, 2, 3].map((n) => [day(n), false]));
+      expect(now.map((d) => d.id)).not.toContain(off!.id);
+      expect(now.map((d) => d.id)).not.toContain(gone!.id);
+      expect(now.find((d) => d.day === day(3))!.id).toBe(back!.id);
+      expect(now.filter((d) => good.some((b) => b.id === d.id))).toHaveLength(3);
+
+      // And one that is switched off between the check and the publishing: the run stands at a day it will drop while that happens.
+      await db.sql`DELETE FROM grid_daily_days`;
+      const late = good[0]!;
+      for (const [n, b] of [off, late].entries()) await db.sql`INSERT INTO grid_daily_days (day, number, content_version, board) VALUES (${day(n + 1)}, ${20 + n}, ${n + 1}, ${db.sql.json({ boardId: b!.id, checksum: b!.checksum, reserved: 'zorq-dead' })})`;
+      const { default: connect } = await import('postgres');
+      const own = connect(url!, { max: 3, onnotice: () => undefined });
+      const [older, holds] = [await own.reserve(), await own.reserve()];
+      try {
+        // The run waits for every transaction older than its take-over: time to hold the day it will want to drop.
+        await older`BEGIN`; await older`SELECT 1 FROM football_grid_boards LIMIT 1`;
+        const drawing = drawnDays.build('grid-daily', 'test');
+        await vi.waitFor(async () => expect((await own`SELECT board->>'reserved' AS by FROM grid_daily_days WHERE day = ${day(1)}`)[0]!.by).not.toBe('zorq-dead'), { timeout: 5_000 });
+        await holds`BEGIN`; await holds`SELECT 1 FROM grid_daily_days WHERE day = ${day(1)} FOR UPDATE`;
+        await older`COMMIT`;
+        await vi.waitFor(async () => expect((await own`SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE NOT l.granted AND a.datname = current_database()`).length).toBeGreaterThan(0), { timeout: 8_000 });
+        await say(release, late.id, 'disable', 0);
+        await holds`COMMIT`;
+        await drawing;
+        const then = await db.sql<Array<{ id: string; reserved: boolean }>>`SELECT board->>'boardId' AS id, jsonb_exists(board, 'reserved') AS reserved FROM grid_daily_days`;
+        for (const b of [off, late]) expect(then.map((d) => d.id)).not.toContain(b!.id);
+        expect(then.every((d) => !d.reserved)).toBe(true);
+      } finally { older.release(); holds.release(); await own.end(); }
+    } finally {
+      await db.sql`DELETE FROM football_grid_content_quarantines`; await db.sql`DELETE FROM grid_daily_days`; await db.sql`DELETE FROM football_grid_boards`;
+      await db.sql`DELETE FROM football_grid_content_releases WHERE id = ANY(${[release, other]}::uuid[])`;
+    }
   });
 
   it('does not call a board that is only held for its day done, and lets the wish be cancelled', async () => {
@@ -290,5 +364,16 @@ describe.skipIf(!url)('asking for content, from the database', { timeout: 60_000
     await expect(contentWishes.create({ game: 'pistas', market: 'nowhere', amount: 5, about: 'Goalkeepers', difficulty: 'mixed' }, 'ann')).rejects.toThrow('Country not found');
     member.mockResolvedValue({ kind: 'agent', status: 'active', name: 'Bot' });
     await expect(contentWishes.create({ game: 'pistas', market: null, amount: 5, about: 'Goalkeepers', difficulty: 'mixed' }, 'bot')).rejects.toThrow('Only active team members');
+  });
+
+  it('no board of Tic Tac Toe left: as before while the countries have no days of their own, and then that they take them', async () => {
+    const wish = () => contentWishes.create({ game: 'grid-daily', market: 'tr', amount: 1, difficulty: 'mixed' }, 'ann');
+    const keys = ['local-content.on', 'local-content.game.grid-daily.on', 'local-content.market.tr.on'];
+    await expect(wish()).rejects.toThrow('There is nothing about Turkey in this game yet.');
+    try {
+      for (const key of keys) await set(key, true);
+      await expect(wish()).rejects.toThrow('Not enough boards for Turkey: none is left beside its own days.');
+    } finally { await db.sql`DELETE FROM harness.policies WHERE key = ANY(${keys}::text[])`; }
+    expect([tooFewBoards(1, 'Turkey'), tooFewBoards(4, 'Turkey')]).toEqual(['Not enough boards for Turkey: only 1 is left beside its own days.', 'Not enough boards for Turkey: only 4 are left beside its own days.']);
   });
 });

@@ -9,7 +9,7 @@ const { repeatsOf, repeatsSay, tooMany } = await import('../../src/modules/harne
 const { snapshotCache } = await import('../../src/modules/hq/hq.cache.js');
 
 const now = new Date('2026-12-24T12:00:00Z');
-const seats = new Map([['cx', { id: 'cx', provider: 'codex', blocked: true, says: 'You’ve hit your usage limit. Visit the page or try again at Dec 26th, 2026 10:02 PM.' }], ['cl', { id: 'cl', provider: 'claude', blocked: false, says: null }]]);
+const seats = new Map([['cx', { id: 'cx', provider: 'codex', blocked: true, lost: false, says: 'You’ve hit your usage limit. Visit the page or try again at Dec 26th, 2026 10:02 PM.' }], ['cl', { id: 'cl', provider: 'claude', blocked: false, lost: false, says: null }]]);
 type Maker = Parameters<typeof lineStatus>[0]['makers'][number];
 const maker = (over: Partial<Maker> = {}, steps: Array<Partial<Maker['steps'][number]>> = [{}]): Maker => ({
   key: 'days', name: 'Day Builder', run: 'agents', state: 'quiet', doing: null, ...over,
@@ -42,6 +42,9 @@ describe('each game', () => {
     expect(stuckBecause([{ kind: 'a', game: null, n: 4, error: null }], seats)).toBe('');
     expect(stuckBecause([{ kind: 'a', game: null, n: 2, error: 'waiting for an account: cx: blocked; cl: would run on the writer’s own model' }], seats))
       .toBe('2 pieces of work wait: the GPT account has used up its limit until Dec 26, 2026 10:02 PM. The other AI may not take over, because it wrote this itself.');
+    const lost = new Map([['cx', { id: 'cx', provider: 'codex', blocked: true, lost: true, says: 'Please sign in again.' }]]);
+    expect(stuckBecause([{ kind: 'a', game: null, n: 1, error: 'waiting for an account: cx: blocked; cl: of the writer\'s own make' }], lost))
+      .toBe('1 piece of work waits: the GPT account has lost its login. Somebody must log in again on the HQ server. The other AI may not take over, because it wrote this itself.');
     expect(seatFreeAt('something else')).toBe('');
   });
 
@@ -118,6 +121,7 @@ describe('each game', () => {
   it('opens a calendar on today and everything else on all of it', () => {
     const groups = [{ key: 'd1', note: 'Played' }, { key: 'd2', note: 'Today' }] as never;
     expect(firstGroup({ key: 'days', groups })).toBe('d2');
+    expect(firstGroup({ key: 'days', groups: [{ key: 'd1', note: 'Played' }, { key: 'd2', note: 'Today · One weak puzzle' }] as never })).toBe('d2');
     expect(firstGroup({ key: 'kickoff', groups })).toBe('');
   });
 

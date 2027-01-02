@@ -18,6 +18,7 @@ import {
   scheduleIdParamSchema,
   updateScheduleBodySchema,
   reviewQuestionIdParamSchema,
+  approveQuestionBodySchema,
   updateReviewQuestionBodySchema,
 } from '../../modules/agents/index.js';
 
@@ -54,7 +55,7 @@ router.post('/schedules/:id/run-now', validate({ params: scheduleIdParamSchema }
 // review queue (agent-generated draft questions awaiting editor approval)
 router.get('/review', agentsController.reviewQueue);
 router.get('/review/count', agentsController.reviewCount);
-router.post('/review/:questionId/approve', validate({ params: reviewQuestionIdParamSchema }), agentsController.approveQuestion);
+router.post('/review/:questionId/approve', validate({ params: reviewQuestionIdParamSchema, body: approveQuestionBodySchema }), agentsController.approveQuestion);
 router.post('/review/:questionId/reject', validate({ params: reviewQuestionIdParamSchema }), agentsController.rejectQuestion);
 router.post('/review/:questionId/regenerate', validate({ params: reviewQuestionIdParamSchema }), agentsController.regenerateQuestion);
 router.patch('/review/:questionId', validate({ params: reviewQuestionIdParamSchema, body: updateReviewQuestionBodySchema }), agentsController.updateReviewQuestion);

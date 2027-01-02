@@ -1,8 +1,10 @@
 import 'express-async-errors';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Server } from 'node:http';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import express, { type Request, type Response } from 'express';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
+import { closeServer, listenOnLoopback, loopbackRequest } from '../http/loopback-server.js';
 import { SignJWT } from 'jose';
 import { z } from 'zod';
 
@@ -115,21 +117,21 @@ describe('machine credentials', () => {
 
   it('per key: a burst of 100, then 50 per second, with Retry-After (local bucket)', async () => {
     let now = 1_000_000;
-    const app = limited(down, localBucketStore(() => now));
-    for (let i = 0; i < 100; i += 1) expect((await request(app).get('/').set('x-key', 'a')).status).toBe(200);
-    const refused = await request(app).get('/').set('x-key', 'a');
+    const agent = await loopbackRequest(limited(down, localBucketStore(() => now)));
+    for (let i = 0; i < 100; i += 1) expect((await agent.get('/').set('x-key', 'a')).status).toBe(200);
+    const refused = await agent.get('/').set('x-key', 'a');
     expect(refused.status).toBe(429);
     expect(refused.body).toEqual({ error: { code: 'rate_limited', message: expect.any(String) } });
     expect(refused.headers['retry-after']).toBe('1');
-    expect((await request(app).get('/').set('x-key', 'b')).status).toBe(200);
+    expect((await agent.get('/').set('x-key', 'b')).status).toBe(200);
     now += 100;
-    for (let i = 0; i < 5; i += 1) expect((await request(app).get('/').set('x-key', 'a')).status).toBe(200);
-    expect((await request(app).get('/').set('x-key', 'a')).status).toBe(429);
+    for (let i = 0; i < 5; i += 1) expect((await agent.get('/').set('x-key', 'a')).status).toBe(200);
+    expect((await agent.get('/').set('x-key', 'a')).status).toBe(429);
   });
 
   it('decides deployment-wide in the shared store, keyed by partner, environment and key', async () => {
     const take = vi.fn(async () => [false, 1500] as [boolean, number]);
-    const res = await request(limited({ take }, down)).get('/').set('x-key', 'abc');
+    const res = await (await loopbackRequest(limited({ take }, down))).get('/').set('x-key', 'abc');
     expect(res.status).toBe(429);
     expect(res.headers['retry-after']).toBe('2');
     expect(take).toHaveBeenCalledWith(`partner:rl:freecroco:test:${'abc'.padEnd(16, '0')}`, 50, 100);
@@ -138,12 +140,12 @@ describe('machine credentials', () => {
   it('fails open to the per-process bucket (with one warning) when Redis is unavailable', async () => {
     const warn = vi.spyOn(logger, 'warn');
     const fallback = { take: vi.fn(async () => [true, 0] as [boolean, number]) };
-    const app = limited(down, fallback);
-    expect((await request(app).get('/').set('x-key', 'a')).status).toBe(200);
-    expect((await request(app).get('/').set('x-key', 'a')).status).toBe(200);
+    const agent = await loopbackRequest(limited(down, fallback));
+    expect((await agent.get('/').set('x-key', 'a')).status).toBe(200);
+    expect((await agent.get('/').set('x-key', 'a')).status).toBe(200);
     expect(fallback.take).toHaveBeenCalledTimes(2);
     expect(warn.mock.calls.filter((c) => String(c[1]).includes('rate limit store unavailable'))).toHaveLength(1);
-    expect((await request(limited(redisBucketStore(() => null), fallback)).get('/').set('x-key', 'a')).status).toBe(200);
+    expect((await (await loopbackRequest(limited(redisBucketStore(() => null), fallback))).get('/').set('x-key', 'a')).status).toBe(200);
     warn.mockRestore();
   });
 
@@ -156,13 +158,13 @@ describe('machine credentials', () => {
         return [true, 0];
       },
     };
-    const app = limited(shared, localBucketStore(() => now));
-    for (let i = 0; i < 100; i += 1) expect((await request(app).get('/').set('x-key', 'a')).status).toBe(200);
+    const agent = await loopbackRequest(limited(shared, localBucketStore(() => now)));
+    for (let i = 0; i < 100; i += 1) expect((await agent.get('/').set('x-key', 'a')).status).toBe(200);
     redisUp = false;
-    expect((await request(app).get('/').set('x-key', 'a')).status).toBe(429);
+    expect((await agent.get('/').set('x-key', 'a')).status).toBe(429);
     now += 1_000;
     let admitted = 0;
-    for (let i = 0; i < 60; i += 1) if ((await request(app).get('/').set('x-key', 'a')).status === 200) admitted += 1;
+    for (let i = 0; i < 60; i += 1) if ((await agent.get('/').set('x-key', 'a')).status === 200) admitted += 1;
     expect(admitted).toBe(50);
   });
 
@@ -175,10 +177,10 @@ describe('machine credentials', () => {
         return [true, 0];
       },
     };
-    const app = limited(shared, localBucketStore(() => now));
-    for (let i = 0; i < 100; i += 1) expect((await request(app).get('/').set('x-key', 'a')).status).toBe(200);
+    const agent = await loopbackRequest(limited(shared, localBucketStore(() => now)));
+    for (let i = 0; i < 100; i += 1) expect((await agent.get('/').set('x-key', 'a')).status).toBe(200);
     redisUp = true;
-    const refused = await request(app).get('/').set('x-key', 'a');
+    const refused = await agent.get('/').set('x-key', 'a');
     expect(refused.status).toBe(429);
     expect(refused.headers['retry-after']).toBe('1');
   });
@@ -315,6 +317,10 @@ describe('existing auth refuses partner tokens and scopes partner staff', () => 
   app.put('/api/v1/users/me', authMiddleware, ok);
   app.get('/partner-admin/v1/partners/freecroco/games', authMiddleware, ok);
   app.use(errorHandler);
+  let server: Server;
+
+  beforeAll(async () => { server = await listenOnLoopback(app); });
+  afterAll(() => closeServer(server));
 
   beforeEach(() => {
     auth.verifyToken.mockClear();
@@ -322,24 +328,24 @@ describe('existing auth refuses partner tokens and scopes partner staff', () => 
 
   it('rejects a partner access token (bearer or cookie) without sending it to Supabase', async () => {
     const token = await signPartnerAccessToken(CONFIG, { playerId: 'p', sessionId: 's' }, new Date(Date.now() + 60_000));
-    const bearer = await request(app).get('/api/v1/protected').set('Authorization', `Bearer ${token}`);
+    const bearer = await request(server).get('/api/v1/protected').set('Authorization', `Bearer ${token}`);
     expect(bearer.status).toBe(401);
-    const cookie = await request(app).get('/api/v1/protected').set('Cookie', `qb_access_token=${token}`);
+    const cookie = await request(server).get('/api/v1/protected').set('Cookie', `qb_access_token=${token}`);
     expect(cookie.status).toBe(401);
-    const launch = await request(app).get('/api/v1/protected').set('Authorization', `Bearer ${newLaunchToken()}`);
+    const launch = await request(server).get('/api/v1/protected').set('Authorization', `Bearer ${newLaunchToken()}`);
     expect(launch.status).toBe(401);
     expect(auth.verifyToken).not.toHaveBeenCalled();
   });
 
   it('partner staff reach only GET /users/me and the partner admin API', async () => {
-    const as = (path: string, method: 'get' | 'put' = 'get') => request(app)[method](path).set('Authorization', 'Bearer staff');
+    const as = (path: string, method: 'get' | 'put' = 'get') => request(server)[method](path).set('Authorization', 'Bearer staff');
     expect((await as('/api/v1/protected')).status).toBe(403);
     expect((await as('/api/v1/users/me', 'put')).status).toBe(403);
     expect((await as('/api/v1/users/me')).body).toEqual({ userId: 'staff-id' });
     expect((await as('/api/v1/users/me?x=1')).status).toBe(200);
     expect((await as('/partner-admin/v1/partners/freecroco/games')).status).toBe(200);
-    expect((await request(app).get('/api/v1/optional').set('Authorization', 'Bearer staff')).body).toEqual({ userId: null });
-    expect((await request(app).get('/api/v1/protected').set('Authorization', 'Bearer member')).body).toEqual({ userId: 'member-id' });
+    expect((await request(server).get('/api/v1/optional').set('Authorization', 'Bearer staff')).body).toEqual({ userId: null });
+    expect((await request(server).get('/api/v1/protected').set('Authorization', 'Bearer member')).body).toEqual({ userId: 'member-id' });
   });
 
   it('matches staff routes by path, not by prefix tricks', () => {
@@ -397,13 +403,14 @@ describe('a refused partner input is logged by field, never by content', () => {
   const base = { reason: 'invalid_request', contentType: 'application/json' };
 
   it('keeps caller text out: record keys, custom issue paths, ids in the URL, content types, unreadable bodies', async () => {
-    await request(app).post('/players/SECRET_PLAYER/answers').send({ answers: { SECRET_KEY: 'x' } });
-    await request(app).post('/players/SECRET_PLAYER/answers').send({ picks: [{ id: 'a' }, { id: 'SECRET_PICK' }] });
-    await request(app).post('/players/SECRET_PLAYER/answers').send({ picks: [{ id: 'a' }, { id: 7 }] });
-    await request(app).post('/SECRET_PATH').set('Content-Type', 'application/json').send('{"playerId": "SECRET_BODY');
-    await request(app).post('/thrown').set('Content-Type', 'application/SECRET_TYPE').send('{}');
-    await request(app).post('/sessions/init').send({ ...valid, requestId: 'SECRET ID' });
-    await request(app).post('/rule').send({});
+    const agent = await loopbackRequest(app);
+    await agent.post('/players/SECRET_PLAYER/answers').send({ answers: { SECRET_KEY: 'x' } });
+    await agent.post('/players/SECRET_PLAYER/answers').send({ picks: [{ id: 'a' }, { id: 'SECRET_PICK' }] });
+    await agent.post('/players/SECRET_PLAYER/answers').send({ picks: [{ id: 'a' }, { id: 7 }] });
+    await agent.post('/SECRET_PATH').set('Content-Type', 'application/json').send('{"playerId": "SECRET_BODY');
+    await agent.post('/thrown').set('Content-Type', 'application/SECRET_TYPE').send('{}');
+    await agent.post('/sessions/init').send({ ...valid, requestId: 'SECRET ID' });
+    await agent.post('/rule').send({});
     const route = '/players/:playerId/answers';
     expect(refusals()).toEqual([
       { ...base, route, field: 'answers.?', issue: 'invalid_type', expected: 'number', received: 'string' },

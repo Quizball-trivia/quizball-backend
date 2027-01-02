@@ -131,7 +131,8 @@ export const categoriesRepo = {
     const viewer = filter?.viewer;
     const viewerMarket = viewer && !viewer.all ? viewer.market : null;
     const marketFilter = viewer && !viewer.all
-      ? sql`AND (market_only = false OR market IS NOT DISTINCT FROM ${viewerMarket})`
+      // One for a single country that is switched off is where that country's own questions stand: no player chooses it.
+      ? sql`AND (market_only = false OR (is_active AND market IS NOT DISTINCT FROM ${viewerMarket}))`
       : sql``;
     const homeFirst = viewerMarket
       ? sql`(market IS NOT DISTINCT FROM ${viewerMarket}) DESC,`
@@ -217,6 +218,17 @@ export const categoriesRepo = {
       RETURNING *
     `;
     return category ?? null;
+  },
+
+  /**
+   * Whether it is a Kick Off topic of one country (`begun`), or on the list of those that may become one (`listed`): asked before its questions
+   * go. The database refuses only the category itself, and only once the topic has begun.
+   */
+  async countryTopic(id: string): Promise<'begun' | 'listed' | null> {
+    const [there] = await sql<Array<{ ok: boolean }>>`SELECT to_regclass('harness.local_topics') IS NOT NULL AS ok`;
+    if (!there!.ok) return null;
+    const [topic] = await sql<Array<{ state: string }>>`SELECT state FROM harness.local_topics WHERE category_id = ${id} OR slug = (SELECT slug FROM categories WHERE id = ${id})`;
+    return !topic ? null : topic.state === 'ready' ? 'listed' : 'begun';
   },
 
   async delete(id: string): Promise<boolean> {

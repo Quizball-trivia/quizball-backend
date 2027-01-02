@@ -1,7 +1,9 @@
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { answerSchema, playerOf, type DayQuery, type MoveRequest, type NameReportRequest, type ReviewQuery, type StartRequest } from '../wordgame-daily/wordgame-daily.shared.js';
-import { tenableDailyService } from './tenable-daily.service.js';
+import { homeOf } from '../daily/daily.home.js';
+import type { DayQuery, ReviewQuery, StartRequest } from '../wordgame-daily/wordgame-daily.countries.schemas.js';
+import { answerSchema, playerOf, type MoveRequest, type NameReportRequest } from '../wordgame-daily/wordgame-daily.shared.js';
+import { tenableDailyService } from './tenable-daily.countries.js';
 
 /** An answer, typed or picked from the suggestions (then `pick` is the entity id). */
 export const sayRequestSchema = answerSchema.extend({ pick: z.string().min(1).max(64).nullable().optional() });
@@ -10,7 +12,7 @@ type SayRequest = z.infer<typeof sayRequestSchema>;
 export const tenableDailyController = {
   async start(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as StartRequest;
-    res.json(await tenableDailyService.start(body.day, playerOf(req), body.contentVersion, body.locale));
+    res.json(await tenableDailyService.start(playerOf(req), body, () => homeOf(req)));
   },
   async say(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as SayRequest;
@@ -37,8 +39,10 @@ export const tenableDailyController = {
   },
   /** Only closed days are served, and a closed day only changes through a (rare) correction. */
   async review(req: Request, res: Response): Promise<void> {
-    const { day, locale } = req.validated.query as ReviewQuery;
-    const review = await tenableDailyService.review(day, locale);
+    const { day, locale, country } = req.validated.query as ReviewQuery;
+    // Until there is one: that a day is not available is nothing to keep.
+    res.setHeader('Cache-Control', 'private, no-store');
+    const review = await tenableDailyService.review(day, locale, country);
     res.setHeader('Cache-Control', 'public, max-age=3600');
     res.json(review);
   },
@@ -50,9 +54,10 @@ export const tenableDailyController = {
   },
   async leaderboard(req: Request, res: Response): Promise<void> {
     const query = req.validated.query as DayQuery;
-    const board = await tenableDailyService.leaderboard(query.day, req.user?.id ?? null);
-    const anonymous = !req.headers.authorization && !req.cookies?.qb_access_token;
+    res.setHeader('Cache-Control', 'private, no-store');
+    const { table, everybody } = await tenableDailyService.leaderboard(query.day, req.user?.id ?? null, { home: () => homeOf(req), country: query.country });
+    const anonymous = everybody && !req.headers.authorization && !req.cookies?.qb_access_token;
     res.setHeader('Cache-Control', anonymous ? 'public, max-age=15' : 'private, no-store');
-    res.json(board);
+    res.json(table);
   },
 };

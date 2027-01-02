@@ -10,6 +10,7 @@ import { auction2ContentService } from '../auction/v2/auction2-content.service.j
 import { kickOffHq } from '../room/games/zone-match/zone-match.hq.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import { checkReady } from './harness.content-care.js';
+import { refuseEndedTopic } from './harness.repo.js';
 import { DAILY_WRITER, MAX_OPEN_REQUESTS, REQUESTS_LOCK, writerRunsHere } from './harness.content-writer.js';
 
 // The ranked games' Runway: they draw from a pool, not a calendar, so their runway is how much is in the pool, where
@@ -188,7 +189,7 @@ async function kickOffRow(): Promise<RankedRow> {
  * same without boards that were published twice.
  */
 export async function ticTacToeBoards(themes: readonly string[] | null = null, db: typeof sql = sql): Promise<Array<{ theme: string; boards: number; different: number; unjudged: number; all: number }>> {
-  const [daily, quarantine, judged] = [await exists('public.grid_daily_days', db), await exists('public.football_grid_content_quarantines', db), await exists('public.football_grid_board_certifications', db)];
+  const [daily, quarantine, judged] = [await exists('public.grid_daily_boards', db), await exists('public.football_grid_content_quarantines', db), await exists('public.football_grid_board_certifications', db)];
   // What a match can be dealt, by the dealer's rules (football-grid.repo.ts selectBoardIdForUsers): not a daily's board
   // (its answers are public), not a quarantined one, and, while a judge version is active, one it certified as dealable.
   // Boards it never looked at are the dealer's last resort only: counted apart.
@@ -200,9 +201,9 @@ export async function ticTacToeBoards(themes: readonly string[] | null = null, d
         FROM football_grid_boards b
         ${judged ? sql`LEFT JOIN football_grid_board_certifications jc ON jc.judge_version_id = ${active} AND jc.board_id = b.id` : sql``}
     ), open AS MATERIALIZED (
-      SELECT b.theme, b.canonical_checksum, b.seen, b.certified, (${daily ? sql`NOT EXISTS (SELECT 1 FROM grid_daily_days g WHERE g.board->>'boardId' = b.id::text)
+      SELECT b.theme, b.canonical_checksum, b.seen, b.certified, (${daily ? sql`NOT EXISTS (SELECT 1 FROM grid_daily_boards g WHERE g.board_id = b.id::text)
          -- Apart, not with OR: each is looked up in a hash instead of comparing every board with every day.
-         AND NOT EXISTS (SELECT 1 FROM grid_daily_days g WHERE g.board->>'checksum' = b.canonical_checksum)` : sql`true`}
+         AND NOT EXISTS (SELECT 1 FROM grid_daily_boards g WHERE g.checksum = b.canonical_checksum)` : sql`true`}
          AND ${quarantine ? sql`NOT EXISTS (
                SELECT 1 FROM football_grid_content_quarantines q
                 WHERE q.release_id = b.release_id AND (q.board_id IS NULL OR q.board_id = b.id) AND q.action = 'disable' AND (q.expires_at IS NULL OR q.expires_at > now())
@@ -355,6 +356,7 @@ export const rankedRunway = {
           return had;
         }
       }
+      if (body.categoryId !== null) await refuseEndedTopic(tx, body.categoryId);
       const [open] = await tx<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.content_write_requests WHERE game = 'zone_match' AND status = ANY(${[...OPEN]}) AND requested_by <> ${DAILY_WRITER}`;
       if ((open?.n ?? 0) >= MAX_OPEN_REQUESTS) throw new ConflictError(`${MAX_OPEN_REQUESTS} requests are already waiting. Let the writer finish some first.`);
       const [same] = await tx<Array<{ id: string }>>`

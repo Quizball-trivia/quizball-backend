@@ -40,6 +40,9 @@ const FIXTURE = `
     daily_card_detective_sets, daily_fifa_card_sets, daily_challenge_configs, fifa_cards, audit_logs, ranked_profiles,
     guest_sessions, users CASCADE;
   DROP FUNCTION IF EXISTS refill_tickets_global();
+  CREATE SCHEMA IF NOT EXISTS harness;
+  DROP TABLE IF EXISTS harness.policies;
+  CREATE TABLE harness.policies (key text PRIMARY KEY, value jsonb NOT NULL);
   CREATE TABLE users (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(), email text, nickname text, country text, avatar_url text,
     avatar_customization jsonb, onboarding_complete boolean NOT NULL DEFAULT false, is_ai boolean NOT NULL DEFAULT false,

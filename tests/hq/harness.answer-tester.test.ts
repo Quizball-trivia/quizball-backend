@@ -460,7 +460,8 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     expect((await hunts())[0]!.step).toBe('hunt');
     await db.sql`UPDATE harness.answer_hunts SET created_at = now() - interval '9 hours'`;
     await answerTester.runDue(NOW);
-    expect(await hunts()).toMatchObject([{ step: 'failed', error: 'the names did not load' }]);
+    // The first one only: before 09:00 in Tbilisi nine hours ago was yesterday, and today's own hunt starts as well.
+    expect((await hunts())[0]).toMatchObject({ step: 'failed', error: 'the names did not load' });
   });
 
   it('leaves a new answer to a person, however well it is proved', async () => {

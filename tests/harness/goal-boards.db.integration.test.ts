@@ -39,6 +39,7 @@ vi.mock('../../src/modules/harness/harness.goal-clip.js', async (real) => {
   };
 });
 const { goalBoards } = await import('../../src/modules/harness/harness.goal-boards.js');
+const { editorPages } = await import('../../src/modules/harness/harness.editor-pages.js');
 const { agentWork } = await import('../../src/modules/harness/harness.agent-work.js');
 const { goalSteps, madeToday } = await import('../../src/modules/harness/harness.made.js');
 
@@ -850,6 +851,23 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
       expect(await live()).toBe(1);
     });
 
+    it('never puts in a goal whose yes an editor took back: it is for the team by hand', async () => {
+      const TATO = { id: '7a7a7a7a-7777-4777-8777-77777777ed01', name: 'Moon Tato', isAdmin: false };
+      await s()`DELETE FROM harness.editor_decisions`;
+      const [taken, other] = [await add(), await add()];
+      for (const id of [taken, other]) await knows(id);
+      await set('goals.auto_per_day', 0); await through(measured);
+      const card = (await editorPages.goals(TATO)).goals.find((c) => c.goalId === taken)!;
+      await editorPages.decideGoal(card.id, { word: 'yes', at: card.at }, TATO);
+      await editorPages.undo('goals', (await editorPages.goals(TATO)).last!.id, TATO);
+      expect((await cardOf(card.id))!.notes.join(' ')).toMatch(/took it out before, so only a person puts it in the game/);
+      await set('goals.auto_per_day', 9); await through(measured, late(1));
+      // The other one, drawn and read in the same way, goes in by itself.
+      expect([(await line(other)).state, (await goalNow(other)).status]).toEqual(['live', 'published']);
+      expect([await line(taken), (await goalNow(taken)).status]).toMatchObject([{ state: 'waiting', said: { hand: true } }, 'draft']);
+      await s()`DELETE FROM harness.editor_decisions`;
+    });
+
     it('counts a goal on the day it goes in, not on the one its clip began to load (review 8)', async () => {
       const ids = [await add(), await add()];
       for (const id of ids) await knows(id);
@@ -1485,5 +1503,142 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
     const day = await madeToday.view({ page: 0, game: 'guess-the-goal' });
     expect(day.counts).toMatchObject({ all: 1, person: 1 });
     expect(day.items[0]!.steps.map((x) => [x.key, x.state])).toEqual([['write', 'done'], ['quality', 'done'], ['facts', 'done'], ['languages', 'none'], ['game', 'waits']]);
+  });
+
+  // The page of an editor who is no admin (harness.editor-pages.ts).
+  describe('an editor with the right to goals', () => {
+    const TATO = { id: '7a7a7a7a-7777-4777-8777-77777777ed01', name: 'Moon Tato', isAdmin: false }, OTHER = { id: '7a7a7a7a-7777-4777-8777-77777777ed02', name: 'Moon Other', isAdmin: false };
+    const NOTE = 'The cross came from the other side.';
+    beforeEach(async () => { await s()`DELETE FROM harness.editor_decisions`; });
+    const waits = async () => { const id = await add(); await through(); return id; };
+    const mine = async () => (await editorPages.goals(TATO));
+    const row = async (id: string) => { const { updated_at: _at, ...r } = await line(id); return r; };
+
+    it('sees only the goals that wait, puts one in the game under their name, and takes it back to where it was, for the team', async () => {
+      const id = await waits();
+      const [before, goal] = [await row(id), await goalNow(id)];
+      const page = await mine();
+      expect(page).toMatchObject({ last: null, goals: [{ goalId: id, state: 'waiting' }] });
+      expect(page.goals[0]).not.toHaveProperty('by');
+      const card = page.goals[0]!;
+      expect(await editorPages.decideGoal(card.id, { word: 'yes', at: card.at }, TATO)).toEqual({ state: 'live' });
+      expect([await line(id), await goalNow(id)]).toMatchObject([{ state: 'live', decided_by: 'Moon Tato' }, { status: 'published' }]);
+      const { goals, last } = await mine();
+      expect([goals, last]).toMatchObject([[], { word: 'yes', changed: false, title: expect.stringContaining(goal.scorer) }]);
+      // Nobody else takes it back, nor on another page. It is theirs by who they are, whatever they are called by now; and it works once.
+      await expect(editorPages.undo('goals', last!.id, { ...OTHER, name: TATO.name })).rejects.toThrow('your own last decision');
+      await expect(editorPages.undo('answers', last!.id, TATO)).rejects.toThrow('your own last decision');
+      expect((await editorPages.undo('goals', last!.id, { ...TATO, name: 'Moon Renamed' })).note).toMatch(/The team decides/);
+      // As it was, but for a person from now on.
+      expect(await row(id)).toEqual({ ...before, said: { ...before.said, hand: true } });
+      expect(await goalNow(id)).toMatchObject({ status: 'draft', players: goal.players, steps: goal.steps, title: goal.title, mirrored_url: goal.mirrored_url });
+      await expect(editorPages.undo('goals', last!.id, TATO)).rejects.toThrow('only once');
+      // Players may have had it: from here on it is the team's, whose page has it as before.
+      expect(await mine()).toEqual({ goals: [], last: null });
+      expect(await cardOf(before.id)).toMatchObject({ state: 'waiting' });
+    });
+
+    it('is never shown a goal that is or was in the game, and cannot decide about one', async () => {
+      const [now, once, played, back, out, fresh] = [await add({ status: 'published' }), await add({ status: 'published' }), await add(), await add(), await add({ status: 'archived' }), await add()];
+      await s()`UPDATE goal_choreographies SET status = 'draft' WHERE id = ${once}`;
+      for (const id of [now, once, played, back, out, fresh]) await s()`INSERT INTO harness.goal_boards (goal_id, clip, state, board, game, said) VALUES (${id}, ${CLIP}, 'waiting', ${s().json(MEASURED as never)}, ${s().json(DRAWN as never)}, '{}')`;
+      // Known from before this was noted: given to a player, and taken out again by a founder. The migration reads both.
+      await s()`DELETE FROM harness.goals_published WHERE goal_id = ANY(${[played, back]})`;
+      await s()`UPDATE harness.goal_boards SET before = '{"status": "published"}' WHERE goal_id = ${back}`;
+      await s().begin(async (tx) => { await tx`SET LOCAL session_replication_role = replica`; await tx`INSERT INTO guess_the_goal_sessions (user_id, goal_id, goal_snapshot, max_points) VALUES (gen_random_uuid(), ${played}, '{}', 100)`; });
+      const migration = readFileSync(new URL('../../supabase/migrations/20261231360000_editor_three.sql', import.meta.url), 'utf8');
+      const fills = migration.match(/^INSERT INTO harness\.goals_published \(goal_id\)[\s\S]*?;/gm)!;
+      expect(fills).toHaveLength(2);
+      // The long read of what was played comes before anything that holds the goals.
+      const code = migration.replace(/^\s*--.*$/gm, '');
+      expect(fills[0]).toContain('guess_the_goal_sessions'); expect(fills[1]).not.toContain('sessions');
+      expect(code.indexOf(fills[0]!)).toBeLessThan(code.indexOf('goal_choreographies')); expect(code.indexOf('CREATE TRIGGER')).toBeLessThan(code.indexOf(fills[1]!));
+      for (const fill of fills) await s().unsafe(fill.includes('ON CONFLICT') ? fill : fill.replace(/;$/, ' ON CONFLICT DO NOTHING;'));
+      try {
+        expect((await goalBoards.view()).cards.filter((c) => c.state === 'waiting')).toHaveLength(6);
+        // Also when nothing was written down of it.
+        await s()`DELETE FROM harness.goals_published WHERE goal_id = ${now}`;
+        const page = await mine();
+        expect(page.goals.map((c) => c.goalId)).toEqual([fresh]);
+        expect(await editorPages.waiting({ desk: false, goals: true, answers: false }, TATO)).toEqual({ desk: null, goals: 1, answers: null });
+        for (const id of [now, once, played, back, out]) for (const word of ['yes', 'no', 'again'] as const) {
+          const card = (await cardOf((await line(id)).id))!;
+          await expect(editorPages.decideGoal(card.id, word === 'yes' ? { word, at: card.at } : { word, at: card.at, note: NOTE }, TATO), `${id} ${word}`).rejects.toThrow('meanwhile');
+          expect((await line(id)).state).toBe('waiting');
+        }
+        expect(await s()`SELECT 1 FROM harness.editor_decisions`).toHaveLength(0);
+      } finally { await s()`DELETE FROM guess_the_goal_sessions WHERE goal_id = ${played}`; }
+    });
+
+    it('loses to somebody who publishes the goal by hand while the click waits for the goal, for a decision and for taking one back', async () => {
+      const id = await waits(), before = await line(id);
+      const meanwhile = async (click: () => Promise<unknown>): Promise<unknown> => {
+        const hand = await s().reserve();
+        try {
+          await hand`BEGIN`; await hand`UPDATE goal_choreographies SET status = 'published' WHERE id = ${id}`;
+          const said = click().then(() => 'done', (e: Error) => e.message);
+          await vi.waitFor(async () => expect(await hand`SELECT 1 FROM pg_locks WHERE NOT granted`).not.toHaveLength(0), { timeout: 5000 });
+          await hand`COMMIT`;
+          return await said;
+        } finally { hand.release(); }
+      };
+      const afresh = async () => { await s()`UPDATE goal_choreographies SET status = 'draft' WHERE id = ${id}`; await s()`DELETE FROM harness.goals_published WHERE goal_id = ${id}`; };
+      for (const word of ['yes', 'no', 'again'] as const) {
+        const card = (await mine()).goals[0]!;
+        expect(await meanwhile(() => editorPages.decideGoal(card.id, word === 'yes' ? { word, at: card.at } : { word, at: card.at, note: NOTE }, TATO)), word).toMatch(/decided it meanwhile/);
+        expect([await line(id), (await goalNow(id)).status, await s()`SELECT 1 FROM harness.editor_decisions`], word).toEqual([before, 'published', []]);
+        expect(await mine(), word).toEqual({ goals: [], last: null });
+        await afresh();
+      }
+      const card = (await mine()).goals[0]!;
+      await editorPages.decideGoal(card.id, { word: 'no', at: card.at, note: NOTE }, TATO);
+      const { last } = await mine();
+      expect(await meanwhile(() => editorPages.undo('goals', last!.id, TATO))).toMatch(/Somebody worked on this since/);
+      expect([(await line(id)).state, (await goalNow(id)).status]).toEqual(['refused', 'published']);
+    });
+
+    it('keeps a goal that somebody changed by hand since, and says so', async () => {
+      const id = await waits(), card = (await mine()).goals[0]!;
+      await editorPages.decideGoal(card.id, { word: 'yes', at: card.at }, TATO);
+      await s()`UPDATE goal_choreographies SET fun_fact = fun_fact WHERE id = ${id}`;
+      const { last } = await mine();
+      expect(last).toMatchObject({ changed: true });
+      await expect(editorPages.undo('goals', last!.id, TATO)).rejects.toThrow('Somebody worked on this since. Ask the team.');
+      expect([(await line(id)).state, (await goalNow(id)).status]).toEqual(['live', 'published']);
+    });
+
+    it('sends one back or turns it down with a note, and takes that back while nobody has begun', async () => {
+      const id = await waits(), before = await row(id);
+      for (const word of ['no', 'again'] as const) {
+        const card = (await mine()).goals[0]!;
+        await editorPages.decideGoal(card.id, { word, at: card.at, note: NOTE }, TATO);
+        expect(await line(id)).toMatchObject({ state: word === 'no' ? 'refused' : 'draw', decided_by: 'Moon Tato' });
+        await editorPages.undo('goals', (await mine()).last!.id, TATO);
+        expect(await row(id), word).toEqual(before);
+      }
+      const card = (await mine()).goals[0]!;
+      await editorPages.decideGoal(card.id, { word: 'again', at: card.at, note: NOTE }, TATO);
+      const { id: last } = (await mine()).last!;
+      await goalBoards.runDue(late());
+      await expect(editorPages.undo('goals', last, TATO)).rejects.toThrow('Somebody worked on this since');
+      expect((await mine()).last!.id).toBe(last);
+      expect(await line(id)).toMatchObject({ state: 'draw' });
+    });
+
+    it('of two who decide at once one is told, and only their own last decision can be undone', async () => {
+      const [one, two, three] = [await add(), await add(), await add()]; await through();
+      const cards = (await mine()).goals, at = (id: string) => cards.find((c) => c.goalId === id)!;
+      const said = await Promise.allSettled([editorPages.decideGoal(at(one).id, { word: 'yes', at: at(one).at }, TATO), editorPages.decideGoal(at(one).id, { word: 'no', at: at(one).at, note: NOTE }, OTHER)]);
+      expect(said.map((x) => x.status).sort()).toEqual(['fulfilled', 'rejected']);
+      expect((said.find((x) => x.status === 'rejected') as PromiseRejectedResult).reason).toBeInstanceOf(ConflictError);
+      // The one who was too late has decided nothing.
+      expect(await s()`SELECT 1 FROM harness.editor_decisions WHERE item_id = ${at(one).id}`).toHaveLength(1);
+      await s()`DELETE FROM harness.editor_decisions`;
+      await editorPages.decideGoal(at(two).id, { word: 'no', at: at(two).at, note: NOTE }, TATO);
+      const first = (await mine()).last!;
+      const card = at(three);
+      await editorPages.decideGoal(card.id, { word: 'no', at: card.at, note: NOTE }, TATO);
+      await expect(editorPages.undo('goals', first.id, TATO)).rejects.toThrow('your own last decision');
+    });
   });
 });

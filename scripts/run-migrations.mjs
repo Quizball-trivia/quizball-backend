@@ -29,14 +29,14 @@ export async function runMigrations({ directory = MIGRATIONS_DIR, env = process.
   const sql = postgres(databaseUrl, {
     max: 1, idle_timeout: 0, max_lifetime: null, connect_timeout: 15, prepare: false,
     onnotice: () => {}, onclose: () => { if (!closing) connectionLost = true; },
-    connection: { application_name: 'quizball-migrations', statement_timeout: statementTimeout, lock_timeout: lockTimeout },
+    connection: { application_name: 'quizball-migrations' },
   });
   const guard = () => { if (connectionLost) throw new Error('Migration connection lost; inspect the ledger before retrying'); };
   const query = async (body, args = []) => { guard(); const result = await sql.unsafe(body, args); guard(); return result; };
   const assertIndexes = async () => {
     const invalid = await query(`SELECT n.nspname AS schema, c.relname AS name
       FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname IN ('public','agents','analytics','hq','audience','harness') AND (NOT i.indisvalid OR NOT i.indisready)`);
+      WHERE n.nspname IN ('public','agents','analytics','hq','audience','harness','ads') AND (NOT i.indisvalid OR NOT i.indisready)`);
     if (invalid.length) throw new Error(`Invalid indexes require reviewed repair before retry: ${invalid.map(x => `${x.schema}.${x.name}`).join(', ')}`);
   };
   try {
@@ -63,16 +63,18 @@ export async function runMigrations({ directory = MIGRATIONS_DIR, env = process.
     for (const migration of pending) {
       const started = Date.now();
       log(`[migrate] Applying ${migration.file} (${migration.nonTransactional ? 'nontransactional' : 'transactional'})`);
-      // Restore budgets per file so historical SET commands cannot leak.
-      await query("SELECT set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false)", [`${lockTimeout}ms`, `${statementTimeout}ms`]);
       let transaction = false;
       try {
         if (!migration.nonTransactional) { await query('BEGIN'); transaction = true; }
+        // Budgets per file, ending with its transaction: a connection's own settings are never changed (owner rule,
+        // 2026-12-29). Only a file that cannot run in one (CREATE INDEX CONCURRENTLY) needs them on the session.
+        await query("SELECT set_config('lock_timeout', $1, $3), set_config('statement_timeout', $2, $3)", [`${lockTimeout}ms`, `${statementTimeout}ms`, transaction]);
         // A multi-statement simple query runs in an implicit transaction even
         // without BEGIN. Send opted-out statements separately so validation
         // scans do not retain locks taken by preceding schema changes.
         if (migration.nonTransactional) {
-          for (const statement of migration.statements) await query(statement.sql);
+          try { for (const statement of migration.statements) await query(statement.sql); }
+          finally { if (!connectionLost) await query('RESET lock_timeout; RESET statement_timeout').catch(() => {}); }
         } else {
           await query(migration.body);
         }

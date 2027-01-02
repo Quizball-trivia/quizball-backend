@@ -62,10 +62,41 @@ export interface Auction2MatchDeal {
   avoid?: readonly string[] | null;
 }
 
+const MATCH_DECK_CACHE_MAX = 128;
+/** Bounded per-PackContent LRU cache of dealt match decks; automatically GC'd when packCache refreshes. */
+const matchDeckCache = new WeakMap<PackContent, Map<string, Auction2CardPool>>();
+
+function freezeDeck(deck: Auction2CardPool): Auction2CardPool {
+  for (const group of ['GK', 'DEF', 'MID', 'FWD'] as const) {
+    if (deck[group]) Object.freeze(deck[group]);
+    if (deck.reserve?.[group]) Object.freeze(deck.reserve[group]);
+  }
+  if (deck.reserve) Object.freeze(deck.reserve);
+  return Object.freeze(deck);
+}
+
 function poolForMatch(content: PackContent, matchId: string | null | undefined, seatCount?: number, deal: Auction2MatchDeal = {}) {
   if (!matchId) return content.pool;
+  const key = `${matchId}|${seatCount ?? ''}|${deal.rule ?? ''}|${deal.avoid?.length ? deal.avoid.join(',') : ''}`;
+  let byPack = matchDeckCache.get(content);
+  if (!byPack) {
+    byPack = new Map();
+    matchDeckCache.set(content, byPack);
+  }
+  const hit = byPack.get(key);
+  if (hit) {
+    byPack.delete(key);
+    byPack.set(key, hit);
+    return hit;
+  }
   const options = { ...(deal.rule ? { rule: deal.rule } : {}), ...(deal.avoid?.length ? { avoid: new Set(deal.avoid) } : {}) };
-  return buildMatchDeck(buildPackPool(content.rows, content.pack.ratingBasis, primeCardPicker(matchId)), matchId, seatCount, options);
+  const built = freezeDeck(buildMatchDeck(buildPackPool(content.rows, content.pack.ratingBasis, primeCardPicker(matchId)), matchId, seatCount, options));
+  byPack.set(key, built);
+  if (byPack.size > MATCH_DECK_CACHE_MAX) {
+    const oldest = byPack.keys().next().value;
+    if (oldest !== undefined) byPack.delete(oldest);
+  }
+  return built;
 }
 
 function getPackPool(pack: Auction2Pack, now: Date): Promise<PackContent> {
@@ -132,6 +163,49 @@ export const auction2ContentService = {
     lastPackIds: readonly string[] = []
   ): Promise<Auction2ResolvedPool> {
     // Packs first. Categories are the pre-pack model, used only while no pack is live.
+    const { fresh, played } = await this.rankedPacksFor(now, members, lastPackIds);
+    const packPools = fresh.length > 0 ? fresh : played;
+    // What the draw was made from goes with the answer: the reel a player watches shows these and no others.
+    if (packPools.length > 0) {
+      return { ...packPools[Math.min(packPools.length - 1, Math.floor(random() * packPools.length))], drawnFrom: packPools.map((entry) => entry.category.slug) };
+    }
+    const categories = await auction2ContentRepo.listRankedCategories();
+    const resolved = await Promise.all(categories.map((category) => this.getPool(category, now)));
+    const playable = resolved.filter((entry) => isPoolPlayable(entry.pool));
+    if (playable.length === 0) throw new Auction2NoPlayableCategoryError();
+    return { ...playable[Math.min(playable.length - 1, Math.floor(random() * playable.length))], drawnFrom: playable.map((entry) => entry.category.slug) };
+  },
+
+  /**
+   * The packs a ranked table settles between by blocking: `count` different ones at random, from those `pickRankedPool`
+   * could draw. The packs these people have just played come in only when there are not enough others. Null: too few
+   * packs for a draft, and the pack is drawn as before.
+   */
+  async pickDraftPacks(
+    count: number,
+    random: () => number = Math.random,
+    now: Date = new Date(),
+    members: readonly Auction2AudienceMember[] = [],
+    lastPackIds: readonly string[] = []
+  ): Promise<Auction2ResolvedPool['category'][] | null> {
+    const { fresh, played } = await this.rankedPacksFor(now, members, lastPackIds);
+    const draw = (from: readonly Auction2ResolvedPool[], most: number) => {
+      const left = [...from];
+      const out: Auction2ResolvedPool[] = [];
+      while (out.length < most && left.length > 0) out.push(...left.splice(Math.min(left.length - 1, Math.floor(random() * left.length)), 1));
+      return out;
+    };
+    const chosen = draw(fresh, count);
+    chosen.push(...draw(played, count - chosen.length));
+    return chosen.length === count ? chosen.map(({ category }) => category) : null;
+  },
+
+  /** The packs a ranked table of these people may play, apart: those none of them has just played, and the others. */
+  async rankedPacksFor(
+    now: Date,
+    members: readonly Auction2AudienceMember[],
+    lastPackIds: readonly string[]
+  ): Promise<{ fresh: Auction2ResolvedPool[]; played: Auction2ResolvedPool[] }> {
     const packs = await auction2ContentRepo.listRankedPacks();
     // The audience is read from the pack as just loaded, not from the cached pool: an edit to who a pack is for must not wait out the cache.
     const loadedPacks = (await Promise.all(packs.map(async (pack) => ({ pack, entry: await getPackPool(pack, now) }))))
@@ -143,16 +217,7 @@ export const auction2ContentService = {
     const drawable = (open.length > 0 ? open : playablePacks).map(({ entry }) => entry);
     // Not the pack a player at this table has just played, while there is another to deal.
     const fresh = drawable.filter((entry) => !lastPackIds.includes(entry.pack.id));
-    const packPools = fresh.length > 0 ? fresh : drawable;
-    // What the draw was made from goes with the answer: the reel a player watches shows these and no others.
-    if (packPools.length > 0) {
-      return { ...packPools[Math.min(packPools.length - 1, Math.floor(random() * packPools.length))], drawnFrom: packPools.map((entry) => entry.pack.slug) };
-    }
-    const categories = await auction2ContentRepo.listRankedCategories();
-    const resolved = await Promise.all(categories.map((category) => this.getPool(category, now)));
-    const playable = resolved.filter((entry) => isPoolPlayable(entry.pool));
-    if (playable.length === 0) throw new Auction2NoPlayableCategoryError();
-    return { ...playable[Math.min(playable.length - 1, Math.floor(random() * playable.length))], drawnFrom: playable.map((entry) => entry.category.slug) };
+    return { fresh, played: drawable.filter((entry) => !fresh.includes(entry)) };
   },
 
   /** What ranked deals from, as `pickRankedPool` chooses: the ranked packs while any can be played, else the ranked categories. */

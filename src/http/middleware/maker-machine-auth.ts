@@ -39,4 +39,6 @@ const machineAuth = (allowed: readonly Machine[]) => (req: Request, res: Respons
   next();
 };
 export const makerMachineAuth = machineAuth(MAKERS);
+/** What stands still is told to one machine only: the data server, whose watch sends the message. */
+export const watchMachineAuth = machineAuth(['facts']);
 export const shortsMachineAuth = machineAuth(['shorts']);

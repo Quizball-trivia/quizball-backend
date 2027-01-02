@@ -15,7 +15,7 @@ import {
   semanticLabel,
   type CriterionRow,
 } from '../../src/modules/football-grid/football-grid-judge-builder.js';
-import { takenBackRecords, teammateFactProblem } from '../../src/modules/football-grid/football-grid-judge-builder.js';
+import { lineProblem, saidByPerson, takenBackRecords, teammateFactProblem } from '../../src/modules/football-grid/football-grid-judge-builder.js';
 import { canonicalFootballGridBoardChecksum } from '../../src/modules/football-grid/football-grid.content-validator.js';
 import { assertFootballGridSoloTicket, signFootballGridSoloTicket } from '../../src/modules/football-grid/football-grid-solo.service.js';
 import { judgeVersionFor, newState, pinJudgeVersion, kickOff, miss } from '../../src/modules/grid-daily/grid-daily.rules.js';
@@ -86,6 +86,19 @@ describe('fact routing', () => {
     const squad = routeFact({ player_id: 'p', criterion_key: 'trophy:vesper-cup', family: 'trophy_award',
       evidence: [{ source: 'D', detail: 'in the squad that season' }] }, keys);
     expect(squad).toMatchObject({ kind: 'squad-rule', definition: { subtype: 'winning-squad', predicate: 'in-winning-squad-that-season' } });
+    const person = { source: 'person', detail: 'a person in HQ said it is right, noted on 2030-01-02' };
+    expect(routeFact({ player_id: 'p', criterion_key: 'trophy:vesper-cup', family: 'trophy_award', evidence: [person] }, keys)).toEqual({ kind: 'definition', definitionKey: keys.get('trophy:vesper-cup') });
+    // What a report says against it still counts.
+    expect(routeFact({ player_id: 'p', criterion_key: 'trophy:vesper-cup', family: 'trophy_award', evidence: [person, { source: 'EU', detail: 'no appearances' }] }, keys)).toMatchObject({ kind: 'squad-rule' });
+    for (const detail of ['looks fine to me', [person.detail], 'a person in HQ said it is right, noted on 2030-02-31']) {
+      const line = { player_id: 'p', criterion_key: 'trophy:vesper-cup', family: 'trophy_award', evidence: [{ source: 'person', detail: detail as string }] };
+      expect(saidByPerson(line)).toBe(false);
+      expect(routeFact(line, keys)).toEqual({ kind: 'refused', reason: "a person's word is taken in its fixed words only" });
+    }
+    expect(lineProblem({ evidence: [person], op: 'ignore' })).toMatch(/unknown op/);
+    expect(lineProblem({ evidence: [null] as never })).toMatch(/not a list of sources/);
+    expect([{}, [null], null].map((evidence) => saidByPerson({ evidence: evidence as never }))).toEqual([false, false, false]);
+    expect([lineProblem({ evidence: [person] }), lineProblem({}), lineProblem({ op: 'retract' })]).toEqual([null, null, null]);
     // A stated absence is not an appearance, whatever else the evidence mentions.
     const unused = routeFact({ player_id: 'p', criterion_key: 'trophy:vesper-cup', family: 'trophy_award',
       evidence: [{ source: 'EU', detail: 'unused substitute; no appearances in the winning campaign' }] }, keys);
@@ -207,6 +220,14 @@ describe('teammate facts', () => {
     'shared summer on 2011-08-04 for club Vesper Athletic, https://news.example.com/a', 'never shared friendly on 2011-08-04 for club Vesper Athletic, https://news.example.com/a',
   ])('refuses years that only touch: %s', (detail) => {
     expect(teammateFactProblem(fact(detail))).toBe(needsSeason);
+  });
+  it('takes the word of a person in HQ, and of nobody else', () => {
+    const said = (source: string, detail: string) => ({ ...fact(detail), evidence: [{ source, detail }] });
+    const yes = 'a person in HQ said it is right, noted on 2030-01-02';
+    expect(teammateFactProblem(said('person', yes))).toBeNull();
+    expect(teammateFactProblem(said('career-db', yes))).toBe(needsSeason);
+    expect(teammateFactProblem(said('person', `${yes}, maybe`))).toBe(needsSeason);
+    expect(teammateFactProblem({ ...said('person', yes), player_id: 'b' })).toMatch(/his own teammate/);
   });
   it('refuses a fact without evidence', () => {
     expect(teammateFactProblem({ player_id: 'a', criterion_key: 'teammate:b', family: 'teammate' })).toBe(needsSeason);

@@ -4,6 +4,7 @@ import { footballGridDifficultyService } from '../football-grid/football-grid-di
 import { ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 import { makerIsOn, reportMaker } from './harness.maker-switches.js';
 import { changedAt } from './harness.question-checker.js';
+import { gaveWay } from './harness.rounds.js';
 
 type Db = typeof sql;
 
@@ -164,6 +165,7 @@ export const labels = {
       return await sql.begin(async (t) => {
         const tx = t as unknown as Db;
         const [lock] = await tx<Array<{ got: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext(${KICKOFF_LABELS})) AS got`;
+        if (!lock?.got) gaveWay();
         if (!lock?.got || (!again && await ranLately(tx, KICKOFF_LABELS))) return null;
         const run = await correctKickOff(tx);
         // Said together with the labels, so HQ never shows a run that was taken back, and the other server finds it done.

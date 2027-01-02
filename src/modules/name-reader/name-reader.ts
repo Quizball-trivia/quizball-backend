@@ -1,7 +1,9 @@
+import { finishIndex, loadIndex } from '../../core/index-build.js';
 import { holdersOf, holdersOfText, identityOf, namesPending, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
 import type { NearName } from '../footballers/footballers.universe.js';
 import { earFor, firstSounds, heardAsName, latinEar, maybeName, type Ear, type Typed } from './name-ear.js';
 import { aliasKey, currentTeamNames, meansAnother, teamWords, tellsTeam, type TeamNames } from './name-teams.js';
+import { listedInPlace } from './listed-spelling.js';
 import { boundedTypoDistance, compact, countryKeys, digitsOf, GENERATIONS, JUNIOR, normalizeAnswer, PARTICLES } from './name-text.js';
 
 /**
@@ -94,6 +96,8 @@ export interface NameList {
   known?: { names: FootballerNames; byScript: Map<string, Map<string, number[]>> };
   /** The listed men's names in the spelling list by length, per script, for slips. */
   spelled?: { names: FootballerNames; byScript: Map<string, Map<number, Form[]>> };
+  /** Who may be called what, per script, for a text listed only for a question (`calledSo`). */
+  parts?: { names: FootballerNames; byScript: Map<string, Parts> };
   /** Of which teams it is a list, if of any, and per entry its names word by word. */
   teams?: { asked: readonly TeamNames[]; kind: TeamNames | null; parts: string[][] };
 }
@@ -165,11 +169,16 @@ const surnamesOf = (words: readonly string[]): string[] => {
 export const nameList = (entries: readonly NameEntry[], { people, anyWords = false, wholeAliases = false }: { people?: boolean; anyWords?: boolean; wholeAliases?: boolean } = {}): NameList =>
   ({ entries, anyWords, wholeAliases, ...(people === undefined ? {} : { people }) });
 
-function buildIndex({ entries, anyWords, wholeAliases }: NameList, people: boolean): NameIndex {
+/** Entries read, or forms sorted, between two pauses of a list that is prepared. */
+const ENTRIES_A_STEP = 25;
+const FORMS_A_STEP = 2_000;
+
+function* indexSteps({ entries, anyWords, wholeAliases }: NameList, people: boolean): Generator<void, NameIndex> {
   const index: NameIndex = {
     people, whole: new Map(), endings: new Map(), aliasEndings: new Map(), order: new Map(), runs: new Map(), first: new Map(), middle: new Map(), trusted: [], slips: [],
   };
-  entries.forEach((entry, i) => {
+  for (const [i, entry] of entries.entries()) {
+    if (i > 0 && i % ENTRIES_A_STEP === 0) yield;
     const names = spellings(entry.names);
     const aliases = spellings(entry.aliases ?? []);
     const lasts = new Set(names.map((name) => wordsOf(name).at(-1)!));
@@ -216,17 +225,28 @@ function buildIndex({ entries, anyWords, wholeAliases }: NameList, people: boole
       }
       if (people && surname(last) && !PARTICLES.has(last) && words[0].length > 1) addForm(endings, `${words[0][0]} ${last}`, i);
     }
-  });
-  index.slips = [[index.whole, index.endings], [index.aliasEndings]].map((tier) => {
+  }
+  let sortedForms = 0;
+  for (const tier of [[index.whole, index.endings], [index.aliasEndings]]) {
     const byLength = new Map<number, Form[]>();
     for (const forms of tier) for (const form of forms.values()) {
+      if (++sortedForms % FORMS_A_STEP === 0) yield;
       const held = byLength.get(form.key.length);
       if (held) held.push(form);
       else byLength.set(form.key.length, [form]);
     }
-    return byLength;
-  });
+    index.slips.push(byLength);
+  }
   return index;
+}
+
+/** A list of people that was `prepareNames`d, or read once: the next text is read without building it first. */
+export const namesReady = (list: NameList): boolean => list.index?.people === true;
+/** Builds the index of a long list of people with pauses for everybody else's work. Reading it meanwhile is fine too: that builds the same. */
+export async function prepareNames(list: NameList): Promise<void> {
+  if (namesReady(list)) return;
+  const index = await loadIndex(indexSteps(list, true));
+  if (!namesReady(list)) list.index = index;
 }
 
 /** A first name and more, not a surname with its particle. */
@@ -597,8 +617,105 @@ const pick = (who: readonly number[], how: 'name' | 'surname' | 'order' | 'typo'
  * surnames, a first name everybody knows him by, a name the release has for him, a name as it sounds, then a slip. A
  * shortened name of several words and a slip never count when the text is another footballer's own name (`anotherMan`).
  * Then a badly misspelt name (`farOff`), but not while it is still being typed (`typing`): half a name is near many.
+ * Last, on a `whole` list (everybody the question can mean, those already used too), a text listed as his only there:
+ * whoever off the list is called so. `anyone`: every entry is as right as the next, so nobody has to be told apart.
  */
-export function readName(list: NameList, given: string, names: FootballerNames | null, { typing = false }: { typing?: boolean } = {}): Reading {
+export function readName(list: NameList, given: string, names: FootballerNames | null, { typing = false, whole = false, anyone = false }: { typing?: boolean; whole?: boolean; anyone?: boolean } = {}): Reading {
+  const read = readAnywhere(list, given, names, typing);
+  if (!whole || typing || 'how' in read) return read;
+  const own = namedInPlace(list, given, names, { anyone });
+  return own.length === 0 ? read : pick(own, 'name');
+}
+
+/**
+ * Whom of a whole list a text means there though not everywhere (`listedInPlace`): one, or with `anyone` maybe several. Ask
+ * it for a text the game takes for nobody of the list. `takes`: whom of it the game's own rules take a text for.
+ */
+export function namedInPlace(list: NameList, given: string, names: FootballerNames | null, { anyone = false, takes }: { anyone?: boolean; takes?: (text: string) => Iterable<number> } = {}): number[] {
+  if (!names?.inPlace?.(given).length || !ofPeople(list, names)) return [];
+  const read = (text: string): readonly number[] => {
+    const said = readAnywhere(list, text, names, false);
+    return said.kind === 'one' ? [said.index] : said.kind === 'several' ? said.indexes : [];
+  };
+  return listedInPlace(names, given, {
+    mine: (pids) => {
+      const entries = listedAs(list, names, given);
+      const alone = list.entries.length === 1 && !list.entries[0]!.pid ? theOneMan(names, given, list.entries[0]!) : null;
+      return pids.flatMap((pid) => (alone && !alone.has(pid) ? [] : entries.get(pid) ?? []));
+    },
+    ...(anyone || list.entries.length === 1 ? {} : { others: (key: string) => [given, key].flatMap((text) => [...read(text), ...(takes?.(text) ?? [])]).concat(calledSo(list, names, given, key)) }),
+  });
+}
+
+/**
+ * Which one footballer the names of a hidden answer are of, by all his ids: nobody when two men are called so, for a text of
+ * the one must not be the other's. Told by the Latin names, for the others may still be loading.
+ */
+function theOneMan(names: FootballerNames, text: string, entry: NameEntry): ReadonlySet<string> {
+  if (![...entry.names, ...(entry.aliases ?? [])].some((name) => scriptOf(name) === 'latin' && isLong(name))) return new Set();
+  const him = identity(names, text, entry);
+  return new Set([...him].map((pid) => names.player?.(pid)?.records?.[0] ?? pid)).size === 1 ? him : new Set();
+}
+
+/** Who of a list is called what, for texts in one script: every word of his names and every run of them, without spaces. */
+interface Parts {
+  byKey: Map<string, number[]>;
+  /** Who each entry may be. */
+  men: Array<ReadonlySet<string>>;
+  /** The Latin ones by the letter they are heard to start with, from the first text that is heard with this script. */
+  sounds?: Map<string, string[]>;
+}
+
+function partsIn(list: NameList, names: FootballerNames, text: string): Parts {
+  if (list.parts?.names !== names) list.parts = { names, byScript: new Map() };
+  const script = scriptOf(text);
+  const held = list.parts.byScript.get(script);
+  if (held) return held;
+  const parts: Parts = { byKey: new Map(), men: list.entries.map((entry) => identity(names, text, entry)) };
+  for (const [i, entry] of list.entries.entries()) {
+    const release = [...parts.men[i]!].flatMap((pid) => { const man = names.player?.(pid); return man ? [man.name, man.game, ...man.aliases] : []; });
+    for (const name of new Set([...entry.names, ...(entry.aliases ?? []), ...release].map(normalizeAnswer))) {
+      const words = name.split(' ');
+      for (let from = 0; from < words.length; from += 1) {
+        let run = '';
+        for (let to = from; to < words.length; to += 1) put(parts.byKey, (run += words[to]), i);
+      }
+    }
+  }
+  list.parts.byScript.set(script, parts);
+  return parts;
+}
+
+/** The Latin names among them that a text in other letters is just how to say. */
+function saidLike(parts: Parts, sound: Typed): string[] {
+  if (!parts.sounds) {
+    parts.sounds = new Map();
+    for (const key of parts.byKey.keys()) if (/^[a-z]+$/.test(key)) for (const letter of firstSounds(sound.ear, key)) {
+      const same = parts.sounds.get(letter);
+      if (same) same.push(key);
+      else parts.sounds.set(letter, [key]);
+    }
+  }
+  const { length } = sound.text;
+  return (parts.sounds.get(sound.text[0]!) ?? []).filter((form) => form.length <= length * 2 + 2 && form.length >= length - 4 && heardAsName(sound, form, 0) !== null);
+}
+
+/**
+ * The entries a text may be a name of, or any words of one in a row: by the names the list and the release have for them,
+ * by the spelling list, and for a text that is not in Latin letters also when it is just how one sounds, for few men have
+ * their first name in every script. (A name it only sounds like is the reader's to find.)
+ */
+function calledSo(list: NameList, names: FootballerNames, given: string, key: string): number[] {
+  const parts = partsIn(list, names, given);
+  const { byKey, men } = parts;
+  const single = !normalizeAnswer(given).includes(' ');
+  const pids = new Set([...names.holders(given), ...holdersOfText(names, key), ...(names.spelled?.(key) ?? []), ...(single ? [...names.surnamed?.(given) ?? [], ...names.firstNamed?.(given) ?? []] : [])]);
+  const sound = earFor(key);
+  const heard = sound ? saidLike(parts, sound) : [];
+  return [...byKey.get(key) ?? [], ...heard.flatMap((form) => byKey.get(form)!), ...men.flatMap((his, i) => ([...his].some((pid) => pids.has(pid)) ? [i] : []))];
+}
+
+function readAnywhere(list: NameList, given: string, names: FootballerNames | null, typing: boolean): Reading {
   const input = initialApart(list, given, names);
   const read = readAsTyped(list, input, names);
   if (read.kind === 'one' && read.how === 'typo' && !list.index?.people && otherTeam(list, read.index, input)) return { kind: 'unknown', otherTeam: true };
@@ -611,7 +728,7 @@ export function readName(list: NameList, given: string, names: FootballerNames |
   const typed = normalizeAnswer(input);
   // A finger on the digits above the letters ("Varnik7"), a title.
   const plain = typed.replace(/\p{N}+/gu, '').replace(TITLE, '').trim();
-  if (plain !== typed && compact(plain).length >= NAME_RULES.minForm - 1 && !/\p{N}/u.test([...list.index.whole.keys()].join(''))) return readName(list, plain, names);
+  if (plain !== typed && compact(plain).length >= NAME_RULES.minForm - 1 && !/\p{N}/u.test([...list.index.whole.keys()].join(''))) return readAnywhere(list, plain, names, false);
   const words = typed.split(' ');
   if (words.length > 1 && words.length < 5) {
     // The surname first, and misspelt ("Varnyk Tomas").
@@ -769,7 +886,7 @@ function readAsTyped(list: NameList, input: string, names: FootballerNames | nul
   const key = compact(typed);
   if (key.length < 2) return { kind: 'unknown' };
   const people = ofPeople(list, names);
-  if (list.index?.people !== people) list.index = buildIndex(list, people);
+  if (list.index?.people !== people) list.index = finishIndex(indexSteps(list, people));
   const index = list.index;
   const bare = compact(withoutArticle(typed));
 

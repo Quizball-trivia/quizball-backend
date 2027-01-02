@@ -166,6 +166,7 @@ export function buildSnapshot(goal: GoalChoreographyRow): GoalSnapshot {
     };
     if (s.via) step.via = [s.via[0], s.via[1]];
     if (s.loft !== undefined) step.loft = s.loft;
+    if (s.strike) step.strike = s.strike;
     if (s.withPrev !== undefined) step.withPrev = s.withPrev;
     return step;
   });

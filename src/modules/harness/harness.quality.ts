@@ -2,8 +2,9 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { englishHash } from '../room/content-checks.js';
 import { SAME_AS } from './harness.games.js';
-import { kickoffItem, LINES, SHELF_PAGE, SHELVES, TYPE_NAMES, upTo, type QualityWord, type ShelfKey, type ReadVerdict, type ShelfDef, type ShelfItem, type ShelfPage } from './harness.game-shelves.js';
+import { kickoffItem, LINES, SHELF_PAGE, SHELVES, TYPE_NAMES, upTo, type QualityWord, type ShelfKey, type ReadVerdict, type ShelfDef, type ShelfItem, type ShelfPage, type ShelfQuery } from './harness.game-shelves.js';
 import { listedGames } from './harness.content-map.js';
+import { setSince } from './harness.since.js';
 import { READ_PLACES, type ReadPlace } from './harness.quality-rules.js';
 import { checkedOf, checksOn, isOpen, lastCheck, wordOf, type CheckRow } from './harness.doubts.words.js';
 
@@ -34,30 +35,38 @@ const AT_ONCE = 20;
 /** Of them, at most this many that wait for the word to get into a game: what is in it is read again too. */
 const WAITING = 15;
 /** What was read stays read this long, unless its text changes. */
-const AGAIN_DAYS = 180;
-/** A part of a game that had nothing new to read, or could not be read, is left alone this long. */
-const REST_HOURS = 20;
+export const AGAIN_DAYS = 180;
+/** A part of a game that had nothing new to read is left alone this long. */
+export const REST_HOURS = 20;
+/** One that could not be read is tried again after this: that says nothing about what is in it. */
+const TRY_AGAIN_HOURS = 1;
+/** The name the parts that cannot be read are noted under, and since when. */
+export const CANNOT_READ = 'unread';
+/** Places in a reading for the newest of what nobody has read, and as many for what has waited longest. */
+const EACH_END = 8;
 const TITLE = 600;
 /** Room for some fifty names in one line. */
 const LINE_TEXT = 1500;
-const homeOf = (game: string) => SAME_AS[game] ?? game;
+export const homeOf = (game: string) => SAME_AS[game] ?? game;
 const titleOf = (s: string) => s.trim().slice(0, TITLE);
 /** Pure: all that was read of an item. With other clues, options or another right answer it is a new thing to read. */
 export const readWords = (i: Pick<ShelfItem, 'title' | 'lines'>): string => [titleOf(i.title), ...i.lines.slice(0, LINES).map((l) => `${l.mark ?? ''}|${l.text.trim()}`)].join('\n');
-/** What is asked now: fixed pieces of SQL, one per list that is kept in a table. */
-const IN_GAME: Readonly<Partial<Record<ShelfKey, string>>> = {
-  kickoff: `SELECT item_id FROM room_pool WHERE game = 'zone_match' AND enabled`,
-  room: `SELECT game || ':' || item_id FROM room_pool WHERE game <> 'zone_match' AND enabled`,
-  duel: `SELECT game || ':' || item_id FROM duel_pool WHERE enabled`,
-  bank: `SELECT id::text FROM questions WHERE type = 'mcq_single' AND status = 'published' AND visibility = 'public'`,
-  types: `SELECT id::text FROM questions WHERE type <> 'mcq_single' AND status = 'published' AND visibility = 'public'`,
-  partner: `SELECT p.question_id::text FROM partner_content_pool p JOIN questions q ON q.id = p.question_id AND q.status = 'published' WHERE p.active`,
-  sky: `SELECT id::text FROM sky_shot_questions WHERE status = 'ready'`,
-  cards: `SELECT id::text FROM player_clue_cards WHERE status = 'published'`,
-  spins: `SELECT id::text FROM squad_spin_combos WHERE active`,
-  goals: `SELECT id::text FROM goal_choreographies WHERE status = 'published'`,
+/** What is asked now: fixed pieces of SQL, one per list that is kept in a table. `id` as the shelf gives it, `grp` its group, `born` when it came into the game. */
+export const LIVE: Readonly<Partial<Record<ShelfKey, string>>> = {
+  kickoff: `SELECT item_id AS id, 'zone-match' AS game, '' AS grp, created_at AS born FROM room_pool WHERE game = 'zone_match' AND enabled`,
+  room: `SELECT game || ':' || item_id AS id, replace(game, '_', '-') AS game, '' AS grp, created_at AS born FROM room_pool WHERE game NOT IN ('zone_match', 'football_treble') AND enabled`,
+  men: `SELECT p.item_id || ':' || (l ->> 'id') AS id, 'football-treble' AS game, '' AS grp, p.created_at AS born FROM room_pool p CROSS JOIN jsonb_array_elements(p.payload -> 'leagues') l WHERE p.game = 'football_treble' AND p.enabled`,
+  duel: `SELECT game || ':' || item_id AS id, 'duels' AS game, game AS grp, created_at AS born FROM duel_pool WHERE enabled`,
+  bank: `SELECT id::text AS id, 'ranked' AS game, '' AS grp, created_at AS born FROM questions WHERE type = 'mcq_single' AND status = 'published' AND visibility IN ('public', 'local')`,
+  types: `SELECT q.id::text AS id, 'daily-challenges' AS game, q.type AS grp, coalesce(d.published_at, q.created_at) AS born FROM questions q LEFT JOIN harness.type_drafts d ON d.question_id = q.id AND d.state = 'published'
+           WHERE q.type <> 'mcq_single' AND q.status = 'published' AND q.visibility = 'public'`,
+  partner: `SELECT p.question_id::text AS id, 'partner-games' AS game, p.game_id AS grp, p.added_at AS born FROM partner_content_pool p JOIN questions q ON q.id = p.question_id AND q.status = 'published' WHERE p.active`,
+  sky: `SELECT id::text AS id, 'sky-shot' AS game, '' AS grp, created_at AS born FROM sky_shot_questions WHERE status = 'ready'`,
+  cards: `SELECT id::text AS id, 'auction' AS game, '' AS grp, created_at AS born FROM player_clue_cards WHERE status = 'published'`,
+  spins: `SELECT id::text AS id, 'squad-spin' AS game, '' AS grp, created_at AS born FROM squad_spin_combos WHERE active`,
+  goals: `SELECT id::text AS id, 'guess-the-goal' AS game, '' AS grp, created_at AS born FROM goal_choreographies WHERE status = 'published'`,
 };
-const KEPT_IN_TABLES = Object.keys(IN_GAME);
+const KEPT_IN_TABLES = Object.keys(LIVE);
 /** Lists of many right answers ("61 answers: …"), which grow and change order by themselves: that is no correction. */
 const LONG_LISTS: readonly ShelfKey[] = ['sky', 'spins'];
 const answersIn = (lines: ShelfItem['lines']): number => Number(lines.find((l) => l.mark === 'right')?.text.match(/^\d+/)?.[0] ?? 0);
@@ -65,7 +74,7 @@ const answersIn = (lines: ShelfItem['lines']): number => Number(lines.find((l) =
 export function corrected(shelf: ShelfKey, was: Pick<ShelfItem, 'title' | 'lines'>, now: Pick<ShelfItem, 'title' | 'lines'>): boolean {
   return LONG_LISTS.includes(shelf) ? titleOf(was.title) !== titleOf(now.title) || answersIn(now.lines) < answersIn(was.lines) : readWords(was) !== readWords(now);
 }
-const placeKey = (p: Pick<ReadPlace, 'game' | 'shelf' | 'group'>) => [p.game, p.shelf, p.group ?? ''].join(':');
+export const placeKey = (p: Pick<ReadPlace, 'game' | 'shelf' | 'group'>) => [p.game, p.shelf, p.group ?? ''].join(':');
 
 /** Pure: how a game's questions were read, all of it. */
 export function qualityOf(rows: ReadonlyArray<{ game: string; verdict: ReadVerdict; reasons: string[]; doubts: number; person?: number; maker?: number; n: number; last: Date }>, checked = false): Map<string, GameQuality> {
@@ -100,7 +109,6 @@ export function readText(item: Pick<ShelfItem, 'title' | 'lines' | 'tags'>, leve
   return [`${level ? `[${level}] ` : ''}${item.title.trim().slice(0, 400)}`, ...upTo(item.lines, LINES).map((l) => `${marked && l.mark === 'right' ? '*' : ''}${l.text.length > LINE_TEXT ? `${l.text.slice(0, LINE_TEXT)}… (cut here, it goes on)` : l.text}`)].join('\n   ');
 }
 
-/** What is new comes first, then pages at random: every page has the same chance, and a big bank is never read to the end. */
 async function unread(place: ReadPlace): Promise<ShelfItem[]> {
   const waiting = await waitingItems(place);
   if (waiting.length === 0) return unreadLive(place);
@@ -108,11 +116,24 @@ async function unread(place: ReadPlace): Promise<ShelfItem[]> {
   return [...waiting, ...(await unreadLive(place)).filter((i) => !ids.has(i.id))].slice(0, AT_ONCE);
 }
 
-/** What comes from a past day gets into friends' games by the reader's word, so most of a reading is for it. */
+/** What comes from a past day gets into friends' games by the reader's word, and so does a new list of Football Treble, so most of a reading is for it. */
 async function waitingItems(place: ReadPlace): Promise<ShelfItem[]> {
   const ids = place.shelf === 'duel' && place.group ? await (await import('./harness.duel-days.js')).duelDays.unread(place.group, WAITING)
-    : place.shelf === 'room' && place.game === 'darts501' ? await (await import('./harness.room-days.js')).roomDays.unread(WAITING) : [];
+    : place.shelf === 'room' && place.game === 'darts501' ? await (await import('./harness.room-days.js')).roomDays.unread(WAITING)
+    : place.shelf === 'men' ? await (await import('./harness.treble-men.js')).trebleMen.unread(WAITING) : [];
   return ids.length > 0 ? (await SHELVES[place.shelf].items(place.game, { page: 0, ids })).items : [];
+}
+
+/** What nobody has read of a list kept in a table: the newest and the one that waits longest by turns, so new ones never keep an old one waiting for good. */
+async function inTurn(place: ReadPlace): Promise<string[]> {
+  const live = LIVE[place.shelf];
+  if (!live) return [];
+  const rows = await sql.unsafe<Array<{ id: string }>>(`
+    WITH new AS MATERIALIZED (SELECT l.id, l.born FROM (${live}) l WHERE l.game = $1 AND ($2 = '' OR l.grp = $2)
+      AND NOT EXISTS (SELECT 1 FROM harness.quality_readings r WHERE r.game = $1 AND r.shelf = $3 AND r.item_id = l.id AND r.read_at > now() - make_interval(days => ${AGAIN_DAYS})))
+    SELECT id FROM ((SELECT id, row_number() OVER (ORDER BY born DESC, id) AS n, 1 AS side FROM new ORDER BY 2 LIMIT ${EACH_END})
+                    UNION ALL (SELECT id, row_number() OVER (ORDER BY born, id), 2 FROM new ORDER BY 2 LIMIT ${EACH_END})) x ORDER BY n, side`, [homeOf(place.game), place.group ?? '', place.shelf]);
+  return [...new Set(rows.map((r) => r.id))];
 }
 
 async function unreadLive(place: ReadPlace): Promise<ShelfItem[]> {
@@ -121,19 +142,21 @@ async function unreadLive(place: ReadPlace): Promise<ShelfItem[]> {
   if (groups.length === 0) return [];
   const byDay = place.shelf === 'days' || place.shelf === 'show';
   const today = new Date().toISOString().slice(0, 10);
-  // Days still to come are worth reading; for the rest, one page of the newest and three of any.
-  const pages: Array<{ group?: string; page: number }> = byDay
-    ? groups.filter((g) => g.key >= today).slice(0, 40).map((g) => ({ group: g.key, page: 0 }))
-    : [{ group: place.group, page: 0 }, ...Array.from({ length: 3 }, () => {
+  const turn = byDay ? [] : await inTurn(place);
+  // Days still to come, the nearest first. For the rest what nobody has read, then any three pages: only there is seen what changed since.
+  const pages: ShelfQuery[] = byDay
+    ? groups.filter((g) => g.key >= today).sort((a, b) => a.key.localeCompare(b.key)).slice(0, 40).map((g) => ({ group: g.key, page: 0 }))
+    : [...(turn.length ? [{ group: place.group, page: 0, ids: turn }] : []), ...Array.from({ length: 3 }, () => {
         const g = groups[Math.floor(Math.random() * groups.length)]!;
-        return { group: g.key, page: Math.floor(Math.random() * Math.ceil(g.live / 30)) };
+        return { group: g.key, page: Math.floor(Math.random() * Math.ceil(g.live / SHELF_PAGE)) };
       })];
   const out = new Map<string, ShelfItem>();
-  for (const { group, page } of pages) {
+  for (const page of pages) {
     if (out.size >= AT_ONCE) break;
-    const { items } = await def.items(place.game, { group, page });
+    const { items } = await def.items(place.game, page);
     const live = (place.whole ? asOne(items) : items).filter((i) => i.live && i.title);
     if (live.length === 0) continue;
+    if (page.ids) live.sort((a, b) => turn.indexOf(a.id) - turn.indexOf(b.id));
     const known = new Map((await sql<Array<{ item_id: string; title: string; lines: ShelfItem['lines'] }>>`
       SELECT item_id, title, lines FROM harness.quality_readings
        WHERE game = ${homeOf(place.game)} AND shelf = ${place.shelf} AND item_id = ANY(${live.map((i) => i.id)}::text[]) AND read_at > now() - make_interval(days => ${AGAIN_DAYS})`).map((r) => [r.item_id, readWords(r)]));
@@ -180,9 +203,9 @@ export const qualityReader = {
   /** What left a game is not counted there any more, and is again if it comes back. Days are left alone: a played day was asked. */
   async markGone(): Promise<number> {
     let changed = 0;
-    for (const [shelf, live] of Object.entries(IN_GAME)) {
+    for (const [shelf, live] of Object.entries(LIVE)) {
       changed += (await sql.unsafe(`
-        WITH live AS MATERIALIZED (${live}), now AS (SELECT q.game, q.item_id, q.item_id NOT IN (SELECT * FROM live) AS gone FROM harness.quality_readings q WHERE q.shelf = $1)
+        WITH live AS MATERIALIZED (${live}), now AS (SELECT q.game, q.item_id, q.item_id NOT IN (SELECT id FROM live) AS gone FROM harness.quality_readings q WHERE q.shelf = $1)
         UPDATE harness.quality_readings q SET gone = n.gone FROM now n WHERE q.shelf = $1 AND q.game = n.game AND q.item_id = n.item_id AND q.gone <> n.gone`, [shelf])).count;
     }
     return changed;
@@ -262,8 +285,10 @@ export const qualityReader = {
     const [today] = await sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.jobs WHERE kind = 'quality_read' AND created_at > now() - interval '24 hours'`;
     if (today!.n >= rules.perDay) return null;
     for (const place of nextPlaces(asked, new Set(listedGames().map((g) => g.key)), Date.now()).slice(0, TRIES)) {
-      const items = await unread(place).catch((error: unknown) => { logger.warn({ err: error, place: placeKey(place) }, 'Quality Reader: this part of a game could not be read'); return []; });
-      if (items.length === 0) { rested.set(placeKey(place), Date.now()); continue; }
+      const key = placeKey(place);
+      const items = await unread(place).catch((error: unknown) => { logger.warn({ err: error, place: key }, 'Quality Reader: this part of a game could not be read'); return null; });
+      await setSince(sql, CANNOT_READ, key, items === null).catch((error: unknown) => logger.warn({ err: error, place: key }, 'Quality Reader: whether it can be read could not be noted'));
+      if (!items?.length) { rested.set(key, Date.now() - (items ? 0 : REST_HOURS - TRY_AGAIN_HOURS) * 3_600_000); continue; }
       const said = await sql.begin(async (t) => {
         const tx = t as unknown as typeof sql;
         await tx`SELECT pg_advisory_xact_lock(hashtext('harness_quality_read'))`;

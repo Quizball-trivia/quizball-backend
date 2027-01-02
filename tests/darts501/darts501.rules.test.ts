@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { categoryProblems, d501CategorySchema, MIN_SCORING, finishWithin } from '../../src/modules/darts501/darts501.content.js';
+import { categoryProblems, categoryRecordProblems, d501CategorySchema, MIN_SCORING, finishWithin, recordValueFor } from '../../src/modules/darts501/darts501.content.js';
 import { checkoutWindow, D501, outs, rankScore, readDart, scoreDart } from '../../src/modules/darts501/darts501.rules.js';
 import { footballerNamesOf, installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
 import { buildUniverse } from '../../src/modules/footballers/footballers.universe.js';
@@ -128,15 +128,20 @@ describe('readDart: who first, then the category', () => {
     ]);
     const cov = new Set(['big', 'small']);
     expect(readDart({ directory: named, coverage: cov, entries: new Map([['small', 40]]) }, new Set(), 501, 'Mett', null)).toMatchObject({ verdict: 'score', eid: 'small', value: 40 });
-    expect(readDart({ directory: named, coverage: cov, entries: new Map([['big', 30], ['small', 40]]) }, new Set(), 501, 'Mett', null)).toMatchObject({ verdict: 'score', eid: 'big' });
-    expect(readDart({ directory: named, coverage: cov, entries: new Map([['big', 30], ['small', 40]]) }, new Set(['big']), 501, 'Mett', null)).toMatchObject({ verdict: 'repeat', eid: 'big' });
+    // Two holders on the board: free "please choose" even when one is much better known or already thrown (owner rule 2026-12-30).
+    expect(readDart({ directory: named, coverage: cov, entries: new Map([['big', 30], ['small', 40]]) }, new Set(), 501, 'Mett', null)).toEqual({ free: true, verdict: 'ambiguous', eid: null, reason: 'board_surname' });
+    expect(readDart({ directory: named, coverage: cov, entries: new Map([['big', 30], ['small', 40]]) }, new Set(['big']), 501, 'Mett', null)).toEqual({ free: true, verdict: 'ambiguous', eid: null, reason: 'board_surname' });
     expect(readDart({ directory: named, coverage: cov, entries: new Map() }, new Set(), 501, 'Mett', null)).toMatchObject({ verdict: 'miss', eid: 'big' });
     // An uncovered release reading stays free and is never rescued: otherwise a free guess could score.
     expect(readDart({ directory: named, coverage: new Set(['small']), entries: new Map([['small', 40]]) }, new Set(), 501, 'Mett', null)).toEqual({ free: true, verdict: 'uncovered', eid: 'big' });
     // A miss already thrown is a free repeat, never a rescue.
     expect(readDart({ directory: named, coverage: cov, entries: new Map([['small', 40]]) }, new Set(['big']), 501, 'Mett', null)).toMatchObject({ free: true, verdict: 'repeat', eid: 'big' });
-    // A namesake already thrown is not rescued: the dart misses as it always did (no free probe of the category).
-    expect(readDart({ directory: named, coverage: cov, entries: new Map([['small', 40]]) }, new Set(['small']), 501, 'Mett', null)).toMatchObject({ free: false, verdict: 'miss', eid: 'big' });
+    // The namesake thrown already is said again, by the name that found him: free.
+    expect(readDart({ directory: named, coverage: cov, entries: new Map([['small', 40]]) }, new Set(['small']), 501, 'Mett', null)).toEqual({ free: true, verdict: 'repeat', eid: 'small' });
+    // The full name of the other one is that other one: it costs the dart.
+    expect(readDart({ directory: named, coverage: cov, entries: new Map([['small', 40]]) }, new Set(['small']), 501, 'Rolo Mett', null)).toMatchObject({ free: false, verdict: 'miss', eid: 'big' });
+    // Only a man who scored is said again: with neither in the category, a miss thrown before leaves the shared name a miss.
+    expect(readDart({ directory: named, coverage: cov, entries: new Map([['none', 1]]) }, new Set(['small']), 501, 'Mett', null)).toMatchObject({ free: false, verdict: 'miss', eid: 'big' });
     // A stale pick falls back to the typed text, rescue included.
     expect(readDart({ directory: named, coverage: cov, entries: new Map([['small', 40]]) }, new Set(), 501, 'Mett', 'nope')).toMatchObject({ verdict: 'score', eid: 'small' });
     // A picked id is that footballer.
@@ -150,15 +155,20 @@ describe('readDart: who first, then the category', () => {
     const cov = new Set(['a', 'b']);
     expect(named.identify('Vask')).toEqual({ kind: 'ambiguous' });
     expect(readDart({ directory: named, coverage: cov, entries: new Map([['b', 40]]) }, new Set(), 501, 'Vask', null)).toMatchObject({ verdict: 'score', eid: 'b' });
-    expect(readDart({ directory: named, coverage: cov, entries: new Map([['b', 40]]) }, new Set(['b']), 501, 'Vask', null)).toMatchObject({ free: false, verdict: 'miss' });
+    expect(readDart({ directory: named, coverage: cov, entries: new Map([['b', 40]]) }, new Set(['b']), 501, 'Vask', null)).toEqual({ free: true, verdict: 'repeat', eid: 'b' });
     expect(readDart({ directory: named, coverage: cov, entries: new Map() }, new Set(), 501, 'Vask', null)).toMatchObject({ free: false, verdict: 'miss' });
-    // Its best-known holder already thrown: the next try scores the other one when in the category, else uses the dart (never free).
-    expect(readDart({ directory: named, coverage: cov, entries: new Map([['a', 30], ['b', 40]]) }, new Set(['a']), 501, 'Vask', null)).toMatchObject({ verdict: 'score', eid: 'b' });
-    expect(readDart({ directory: named, coverage: cov, entries: new Map([['a', 30]]) }, new Set(['a']), 501, 'Vask', null)).toMatchObject({ free: false, verdict: 'miss' });
+    // Two holders on the board: free "please choose", also after one is thrown (never collects a second man by itself).
+    expect(readDart({ directory: named, coverage: cov, entries: new Map([['a', 30], ['b', 40]]) }, new Set(), 501, 'Vask', null)).toEqual({ free: true, verdict: 'ambiguous', eid: null, reason: 'board_surname' });
+    expect(readDart({ directory: named, coverage: cov, entries: new Map([['a', 30], ['b', 40]]) }, new Set(['a']), 501, 'Vask', null)).toEqual({ free: true, verdict: 'ambiguous', eid: null, reason: 'board_surname' });
+    expect(readDart({ directory: named, coverage: cov, entries: new Map([['a', 30]]) }, new Set(['a']), 501, 'Vask', null)).toEqual({ free: true, verdict: 'repeat', eid: 'a' });
     const part = new Set(['b']);
     // An uncovered holder: the one holder in the category scores, none stays free.
     expect(readDart({ directory: named, coverage: part, entries: new Map([['b', 40]]) }, new Set(), 501, 'Vask', null)).toMatchObject({ free: false, verdict: 'score', eid: 'b' });
     expect(readDart({ directory: named, coverage: part, entries: new Map() }, new Set(), 501, 'Vask', null)).toEqual({ free: true, verdict: 'ambiguous', eid: null });
+    // Said again it is the one who scored, not "which one?".
+    expect(readDart({ directory: named, coverage: part, entries: new Map([['b', 40]]) }, new Set(['b']), 501, 'Vask', null)).toEqual({ free: true, verdict: 'repeat', eid: 'b' });
+    // A miss thrown before says nothing about the category.
+    expect(readDart({ directory: named, coverage: cov, entries: new Map([['c', 1]]) }, new Set(['b']), 501, 'Vask', null)).toMatchObject({ free: false, verdict: 'miss' });
   });
   it('every free verdict is the same whatever the category holds (no oracle)', () => {
     const other = { ...board, entries: new Map([['p13', 7]]) };
@@ -199,10 +209,42 @@ describe('content', () => {
     expect(categoryProblems(category(), twice, coverage)).toEqual([[one, two].sort().join(' and ') + ' are one footballer']);
   });
 
+  it('categoryProblems: names a broken word in the title or the note', () => {
+    const c = category();
+    expect(categoryProblems({ ...c, title: { ...c.title, en: 'Most games for Br\u0456sa Town' } }, directory, coverage)).toEqual([expect.stringMatching(/^title\.en: .*Br\u0456sa/)]);
+  });
   it('categoryProblems: every entry must be in the release and covered', () => {
     expect(categoryProblems(category(), directory, coverage)).toEqual([]);
     const bad = { ...category(), entries: [...category().entries, { eid: 'ghost', value: 3 }, { eid: UNCOVERED, value: 4 }] };
     expect(categoryProblems(bad, directory, coverage)).toEqual(['ghost is not in the release', `${UNCOVERED} is not covered`]);
+  });
+
+  it('holds every Darts 501 figure, derived count and covered player against football records', () => {
+    const cat = category();
+    const records = new Map(cat.entries.map((e) => [e.eid, { apps: e.value, goals: Math.max(0, e.value - 1) }]));
+    // Covered player outside the category has 0 apps -> valid miss
+    records.set('p10', { apps: 0, goals: 0 });
+    expect(categoryRecordProblems(cat, records, coverage)).toEqual([]);
+
+    // Derived unit apps_minus_goals checks apps - goals accurately and catches wrong subtraction
+    expect(recordValueFor('apps_minus_goals', { apps: 95, goals: 12 })).toBe(83);
+    const derived = { unit: 'apps_minus_goals' as const, entries: cat.entries.map((e) => ({ eid: e.eid, value: records.get(e.eid)!.apps - records.get(e.eid)!.goals })) };
+    expect(categoryRecordProblems(derived, records, coverage)).toEqual([]);
+    const wrongDerived = { ...derived, entries: derived.entries.map((e, i) => (i === 0 ? { ...e, value: e.value + 1 } : e)) };
+    expect(categoryRecordProblems(wrongDerived, records, coverage)).toEqual([`${derived.entries[0]!.eid}: claims ${derived.entries[0]!.value + 1} apps_minus_goals, records say ${derived.entries[0]!.value}`]);
+
+    // Planted wrong figure
+    const wrongValue = { ...cat, entries: cat.entries.map((e, i) => (i === 1 ? { ...e, value: e.value + 7 } : e)) };
+    expect(categoryRecordProblems(wrongValue, records, coverage)).toEqual([`${cat.entries[1]!.eid}: claims ${cat.entries[1]!.value + 7} apps, records say ${cat.entries[1]!.value}`]);
+
+    // Planted entry with no positive record
+    const missingRecord = new Map(records);
+    missingRecord.delete(cat.entries[0]!.eid);
+    expect(categoryRecordProblems(cat, missingRecord, coverage)).toEqual([`${cat.entries[0]!.eid}: no positive apps figure in our records`]);
+
+    // Planted covered footballer with a valid positive record omitted from entries (would wrongly be graded a miss)
+    const omittedScorer = new Map(records).set('p10', { apps: 14, goals: 3 });
+    expect(categoryRecordProblems(cat, omittedScorer, coverage)).toEqual(['p10: has 14 apps in our records but is missing from the category']);
   });
 });
 

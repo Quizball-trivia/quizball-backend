@@ -68,6 +68,21 @@ export const storeController = {
     res.json(await realMoneyService.listOffers(req.user!.id, { country, standard: query.tier === 'standard' }));
   },
 
+  async listStarPacks(req: Request, res: Response): Promise<void> {
+    if (!isSeason3ItemsEnabled()) throw new NotFoundError('Store product not found');
+    // One address, another answer per account and platform.
+    res.vary('x-quizball-platform');
+    res.set('Cache-Control', 'private, no-store');
+    // The phone app gets those for coins (and what is the player's already), never one for money: that goes through its own store.
+    if (nativeCatalogue(req)) {
+      const list = await realMoneyService.listStarPacks(req.user!.id, { country: null, standard: true });
+      return void res.json({ ...list, offers: list.offers.filter((offer) => offer.coinPrice !== null || offer.claimed) });
+    }
+    const query = req.validated.query as RealMoneyOffersQuery;
+    const country = await pricingCountryForRequest(req, req.user!.id);
+    res.json(await realMoneyService.listStarPacks(req.user!.id, { country, standard: query.tier === 'standard' }));
+  },
+
   async getRealMoneyPurchase(req: Request, res: Response): Promise<void> {
     const params = req.validated.params as RealMoneyPurchaseParams;
     const purchase = await realMoneyService.getPurchaseStatus(req.user!.id, params.sessionId);

@@ -22,7 +22,7 @@ describe.skipIf(!url)('what the question agents are told is missing', () => {
     // The old rule reads two tables this small database does not have.
     await sql`CREATE TABLE IF NOT EXISTS matches (id uuid PRIMARY KEY, mode text, is_dev boolean)`;
     await sql`CREATE TABLE IF NOT EXISTS match_questions (match_id uuid, question_id uuid, category_id uuid, shown_at timestamptz)`;
-    for (const file of ['20261224210000_health_follows_kick_off', '20261225110000_kick_off_waiting', '20261226240200_kick_off_by_play']) {
+    for (const file of ['20261224210000_health_follows_kick_off', '20261225110000_kick_off_waiting', '20261226240200_kick_off_by_play', '20261231230000_kick_off_health_exclude_imports', '20261231370000_kick_off_health_reads_less']) {
       await sql.begin((tx) => tx.unsafe(readFileSync(new URL(`../../supabase/migrations/${file}.sql`, import.meta.url), 'utf8')));
     }
   });
@@ -65,9 +65,9 @@ describe.skipIf(!url)('what the question agents are told is missing', () => {
     INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how) VALUES ('zone_match', ${poolId(id)}, ${checker}, 'm', repeat('a', 32), ${verdict}, 'known')`;
   const brief = (cat: string, count: number) => sql`INSERT INTO harness.briefs (mode, contract_version, category_id, difficulty, count, reason) VALUES ('classic', 901, ${cat}::uuid, 'easy', ${count}, 'short')`;
   const short = async () => Object.fromEntries([...(await health())].filter(([, r]) => r.short > 0).map(([id, r]) => [id, r.short]));
-  const item = (cat: string, o: { version?: number; stage?: string; question?: string | null; ago?: string }) => sql`
-    INSERT INTO harness.items (mode, contract_version, category_id, difficulty, stage, payload, question_id, created_at)
-    VALUES ('classic', ${o.version ?? 901}, ${cat}::uuid, 'medium', ${o.stage ?? 'draft'}, '{}', ${o.question ?? null}, now() - ${o.ago ?? '3 days'}::interval)`;
+  const item = (cat: string, o: { version?: number; stage?: string; question?: string | null; ago?: string; scope?: Record<string, unknown> }) => sql`
+    INSERT INTO harness.items (mode, contract_version, category_id, difficulty, stage, payload, scope, question_id, created_at)
+    VALUES ('classic', ${o.version ?? 901}, ${cat}::uuid, 'medium', ${o.stage ?? 'draft'}, '{}', ${sql.json((o.scope ?? {}) as never)}, ${o.question ?? null}, now() - ${o.ago ?? '3 days'}::interval)`;
   const health = async () => new Map((await sql<Array<{ category_id: string; pool: string; in_pipeline: string; needed: string; shortage: string; pool_hard: string }>>`SELECT * FROM harness.classic_health(100)`)
     .map((r) => [r.category_id, { pool: Number(r.pool), pipe: Number(r.in_pipeline), needed: Number(r.needed), short: Number(r.shortage), hard: Number(r.pool_hard) }]));
 
@@ -92,6 +92,27 @@ describe.skipIf(!url)('what the question agents are told is missing', () => {
     expect(h.get(THIN)).toMatchObject({ pool: 5, short: 0, hard: 1 });
     expect(h.get(EMPTY)).toMatchObject({ pool: 2, pipe: 1, short: 2 });
     expect(h.has(LATER)).toBe(false);
+  });
+
+  it('reads less and says exactly what it said before', async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 48; i += 1) {
+      const id = await bank(CATS[i % 3]!, { payload: i % 7 === 6 ? { ...four(), image: 'x' } : i % 11 === 10 ? four([1, 2]) : four(), eligible: i % 13 !== 12 });
+      ids.push(id);
+      if (i % 4 !== 3) await judge(id, i % 5 === 4 ? 'bad' : 'good', i % 6 === 5 ? 'Which old moon?' : 'Which moon?');
+      if (i % 3 === 2 || i % 4 === 3) await item(CATS[i % 3]!, { version: i % 8 === 7 ? 900 : 901, stage: 'live', question: id });
+      if (i % 9 === 8) await check(id, 'codex', 'ok');
+    }
+    await follow({ target: 40, next: ['health-dddd'] });
+    const all = (db: typeof sql) => db`SELECT * FROM harness.kick_off_health(40, 60, ARRAY['health-dddd'])`.then((r) => r.map((x) => ({ ...x })));
+    const now = await all(sql);
+    expect(now.reduce((n, r) => n + Number(r.pool), 0)).toBeGreaterThan(11 + 8);
+    const undo = readFileSync(new URL('../../supabase/rollbacks/20261231370000_kick_off_health_reads_less_rollback.sql', import.meta.url), 'utf8');
+    const old = /CREATE OR REPLACE FUNCTION[\s\S]*?\n\$\$;/.exec(undo)![0];
+    expect(old).not.toContain('hopes');
+    let before: unknown;
+    await sql.begin(async (tx) => { await tx.unsafe(old); before = await all(tx as never); throw new Error('undo'); }).catch((e: Error) => { if (e.message !== 'undo') throw e; });
+    expect(before).toEqual(now);
   });
 
   it('fills a category that should get into Kick Off up to 60, twenty at a time', async () => {
@@ -254,5 +275,36 @@ describe.skipIf(!url)('what the question agents are told is missing', () => {
     await follow({ on: false });
     for (let i = 0; i < 100; i += 1) await item(THIN, {});
     expect((await ids()).some(practice)).toBe(true);
+  });
+
+  it('keeps imports out of daily writing allowance and 7-day maker failure rates while still counting imported stock and in-flight supply', async () => {
+    const IMPORT_SCOPE = { kind: 'global', import_origin: { source: 'moon-archive', origin: 'old-bank' } };
+    await follow({ target: 50, per_day: 30 });
+    const baseline = await short();
+    expect(baseline).toEqual({ [EMPTY]: 20, [THIN]: 10 });
+
+    // 25 imported items created today (15 rejected + 10 live/retired in FULL) must NOT consume today's 30-item ordinary allowance
+    // and must NOT trigger the 7-day failing-maker penalty on EMPTY.
+    for (let i = 0; i < 15; i += 1) {
+      await item(EMPTY, { stage: 'rejected', ago: '0 seconds', scope: IMPORT_SCOPE });
+    }
+    for (let i = 0; i < 10; i += 1) {
+      await item(FULL, { stage: 'retired', ago: '0 seconds', scope: IMPORT_SCOPE });
+    }
+    expect(await short()).toEqual(baseline);
+
+    // Stock (live imported question under bar: 1) and in-flight supply (validated imported item) MUST still count in pool & pipe.
+    const liveImp = await bank(EMPTY);
+    await item(EMPTY, { stage: 'live', question: liveImp, ago: '0 seconds', scope: IMPORT_SCOPE });
+    await item(EMPTY, { stage: 'validated', ago: '0 seconds', scope: IMPORT_SCOPE });
+    const after = await health();
+    expect(after.get(EMPTY)).toMatchObject({ pool: 2, pipe: 1, short: 20 });
+    expect(after.get(THIN)).toMatchObject({ short: 10 });
+
+    // Meanwhile 5 ordinary items created today DO consume today's allowance as before.
+    for (let i = 0; i < 5; i += 1) {
+      await item(FULL, { stage: 'rejected', ago: '0 seconds', scope: { kind: 'global' } });
+    }
+    expect(await short()).toEqual({ [EMPTY]: 20, [THIN]: 5 });
   });
 });

@@ -6,17 +6,21 @@ import { foldArabic } from '../../lib/arabic-fold.js';
  */
 const FOLD: Record<string, string> = { 'ß': 'ss', 'ø': 'o', 'đ': 'd', 'ł': 'l', 'æ': 'ae', 'œ': 'oe', 'ð': 'd', 'þ': 'th' };
 
+/** English letters and single spaces: lower case is all such a name needs. */
+const PLAIN_NAME = /^[A-Za-z]+(?: [A-Za-z]+)*$/;
+
 /** Lower-case, accent-free, single-spaced: the form names are compared in. */
 export function normalizeName(raw: string): string {
+  if (PLAIN_NAME.test(raw)) return raw.toLowerCase();
   const lowered = raw.replace(/[İIı]/g, 'i').toLowerCase().replace(/[ßøđłæœðþ]/g, (ch) => FOLD[ch] ?? ch);
   return lowered.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9ა-ჿ ]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-const lettersOf = (name: string): string => normalizeName(name).replace(/[^a-z]/g, '');
-
-/** The letter a name starts with, in the games' alphabet (upper-case). */
-export const firstLetter = (name: string): string => lettersOf(name).charAt(0).toUpperCase();
-export const lastLetter = (name: string): string => lettersOf(name).slice(-1).toUpperCase();
+/** The letter a normalised name starts with, in the games' alphabet (upper-case). `…OfKey` functions take the normalised name. */
+export const firstLetterOfKey = (key: string): string => (/[a-z]/.exec(key)?.[0] ?? '').toUpperCase();
+export const lastLetterOfKey = (key: string): string => key.replace(/[^a-z]/g, '').slice(-1).toUpperCase();
+export const firstLetter = (name: string): string => firstLetterOfKey(normalizeName(name));
+export const lastLetter = (name: string): string => lastLetterOfKey(normalizeName(name));
 
 /**
  * Russian names (matcher 2): the same idea in Cyrillic. ё is е and й is и, so a keyboard without them still matches; a name is
@@ -51,21 +55,27 @@ export function normalizeNameArabic(raw: string): string {
 export const normalizeTyped = (text: string): string =>
   (isCyrillicText(text) ? normalizeNameCyrillic(text) : isGreekText(text) ? normalizeNameGreek(text) : isArabicText(text) ? normalizeNameArabic(text) : normalizeName(text));
 
-const greekLettersOf = (name: string): string => normalizeNameGreek(name).replace(/[^α-ω]/g, '');
+export const firstLetterOfGreekKey = (key: string): string => (/[α-ω]/.exec(key)?.[0] ?? '').toUpperCase();
+export const lastLetterOfGreekKey = (key: string): string => key.replace(/[^α-ω]/g, '').slice(-1).toUpperCase();
+export const firstLetterGreek = (name: string): string => firstLetterOfGreekKey(normalizeNameGreek(name));
+export const lastLetterGreek = (name: string): string => lastLetterOfGreekKey(normalizeNameGreek(name));
 
-export const firstLetterGreek = (name: string): string => greekLettersOf(name).charAt(0).toUpperCase();
-export const lastLetterGreek = (name: string): string => greekLettersOf(name).slice(-1).toUpperCase();
-
-export function surnameOfGreek(name: string): string {
-  const words = normalizeNameGreek(name).split(' ').filter(Boolean);
-  while (words.length > 1 && GREEK_SUFFIXES.has(words[words.length - 1])) words.pop();
-  return words[words.length - 1] ?? '';
+/** The last word of a normalised name that is not a suffix ("junior"). */
+function lastWordOf(key: string, suffixes: ReadonlySet<string>): string {
+  let end = key.length;
+  for (;;) {
+    const space = key.lastIndexOf(' ', end - 1);
+    const word = key.slice(space + 1, end);
+    if (space <= 0 || !suffixes.has(word)) return word;
+    end = space;
+  }
 }
+export const surnameOfGreekKey = (key: string): string => lastWordOf(key, GREEK_SUFFIXES);
+export const surnameOfGreek = (name: string): string => surnameOfGreekKey(normalizeNameGreek(name));
 const GREEK_SUFFIXES = new Set(['τζουνιορ', 'ζουνιορ', 'φιλιο', 'νετο']);
 
-const cyrillicLettersOf = (name: string): string => normalizeNameCyrillic(name).replace(/[^а-я]/g, '');
-
-export const firstLetterCyrillic = (name: string): string => cyrillicLettersOf(name).charAt(0).toUpperCase();
+export const firstLetterOfCyrillicKey = (key: string): string => (/[а-я]/.exec(key)?.[0] ?? '').toUpperCase();
+export const firstLetterCyrillic = (name: string): string => firstLetterOfCyrillicKey(normalizeNameCyrillic(name));
 /**
  * The next letter as in the "cities" game: no name starts with й, ь, ъ or ы, so a name ending in them passes on the letter
  * before ("Белый" → Л). Read before й is folded into и.
@@ -75,11 +85,8 @@ export function lastLetterCyrillic(name: string): string {
   return letters.slice(-1).toUpperCase();
 }
 
-export function surnameOfCyrillic(name: string): string {
-  const words = normalizeNameCyrillic(name).split(' ').filter(Boolean);
-  while (words.length > 1 && CYRILLIC_SUFFIXES.has(words[words.length - 1])) words.pop();
-  return words[words.length - 1] ?? '';
-}
+export const surnameOfCyrillicKey = (key: string): string => lastWordOf(key, CYRILLIC_SUFFIXES);
+export const surnameOfCyrillic = (name: string): string => surnameOfCyrillicKey(normalizeNameCyrillic(name));
 const CYRILLIC_SUFFIXES = new Set(['младшии', 'джуниор', 'жуниор', 'филью', 'нету']);
 
 /** True when the two normalised strings differ by at most one insertion, deletion, substitution or swap of neighbours. */
@@ -124,8 +131,5 @@ export const TYPO_MIN_LENGTH = 6;
 const NAME_SUFFIXES = new Set(['junior', 'jr', 'filho', 'neto', 'ii', 'iii']);
 
 /** The last name word that is not a suffix ("Farran" for "Pim Farran Junior"). */
-export function surnameOf(name: string): string {
-  const words = normalizeName(name).split(' ').filter(Boolean);
-  while (words.length > 1 && NAME_SUFFIXES.has(words[words.length - 1])) words.pop();
-  return words[words.length - 1] ?? '';
-}
+export const surnameOfKey = (key: string): string => lastWordOf(key, NAME_SUFFIXES);
+export const surnameOf = (name: string): string => surnameOfKey(normalizeName(name));

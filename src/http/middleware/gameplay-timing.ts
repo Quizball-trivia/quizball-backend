@@ -1,9 +1,15 @@
 import type { RequestHandler } from 'express';
 import { getRequestContext, markGameplay } from '../../core/request-context.js';
 import { logger } from '../../core/logger.js';
+import { newGameKeys } from '../../modules/games/new-games.js';
 
 // Only literal game names and actions. Never emit a raw URL, query, player or run ID.
 const daily = /^\/api\/v1\/((?:buscaminas|tenable|darts501|name-chain|shared-player|ultimo|pistas|football-race|codenames\/words\/daily|codenames|minuto|conexiones|dato-falso|grid-daily|draft\/(?:classic|budget|knowledge|play\/free)|football-grid\/solo|squad-spin\/rounds)(?:\/(?:start|answer|tap|next|bank|spin|respin|pick|finish|academy|undo|pass|reveal|guess|open|flip|giveup|stop|choose|tie|continue|options|current|suggest|boards))?)\/?$/;
+const newKeys: ReadonlySet<string> = new Set(newGameKeys);
+function newDaily(path: string): string | undefined {
+  const [, game, action] = /^\/api\/v1\/([a-z0-9-]+)\/([a-z-]{1,20})\/?$/.exec(path) ?? [];
+  return game && action && newKeys.has(game) ? `${game}/${action}` : undefined;
+}
 function operation(path: string) {
   const challenge = /^\/api\/v1\/daily-challenges\/(moneyDrop|trueFalse|statSniper|missingXi)\/session\/?$/.exec(path);
   if (challenge) return `daily-session/${challenge[1]}`;
@@ -12,7 +18,7 @@ function operation(path: string) {
   const start = /^\/partner\/v1\/games\/(quiz-board|card-detective|fake-fact)\/start\/?$/.exec(path);
   if (start) return `partner/${start[1]}/start`;
   if (path.startsWith('/partner/v1/games/')) return 'partner-game';
-  return daily.exec(path)?.[1];
+  return daily.exec(path)?.[1] ?? newDaily(path);
 }
 
 // Separate budgets so moderate delays cannot drown out multi-second stalls.

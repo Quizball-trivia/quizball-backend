@@ -1,5 +1,6 @@
 import type { sql } from '../../db/index.js';
-import type { Leans, Unfit } from './harness.wishes.days.js';
+import { listInUse, playersList } from './harness.lists.js';
+import { NO_PLACE, type Leans, type Unfit } from './harness.wishes.days.js';
 
 // What HQ knows about footballers when it makes a day by itself: the checked Tic Tac Toe answer set that is in use
 // (who played where, for which country, what they won), how famous they are (the footballer release the word games
@@ -27,14 +28,23 @@ export interface JudgedItem { key: string; text: string }
 export interface KeptDay { row: MadeDay; keys: ReadonlySet<string> }
 export type Kept = ReadonlyMap<string, KeptDay>;
 
+/** `wrong`: what the facts say against a day, in words. `unseen`: puzzles with a part they say nothing sure about: no mistake was found there, and none was ruled out. */
+export interface Held { wrong: ReadonlyMap<string, readonly string[]>; unseen: number; /** Days another machine has to look at, and has not. */ unread?: number }
+
 /** A daily game whose days are made from the checked facts (harness.days.drawn.ts stores them). */
 export interface DayMaker {
+  /** The game, when countries can have days of it (daily_country_days): what they show is not to be shown again either. */
+  countries?: string;
   label: string;
   table: string;
   /** The column that holds the day. */
   column: string;
   ahead: number;
   calendar: { LAST_DAY: string };
+  /** The day players are on, when it does not turn with the other daily games. */
+  today?(now: Date): string;
+  /** The first day of a game that is made before it opens. */
+  starts?: string;
   /** The lock the game's own seed scripts take, so a hand seed and HQ never interleave. */
   lock: string;
   /** The missing days, nearest first, made today; fewer than asked when what is good enough runs out. `avoid`: puzzles that were turned down, by key. `leans`: days the team asked to be about one country. */
@@ -49,8 +59,14 @@ export interface DayMaker {
   dealt?: readonly string[];
   /** Of the days about to be stored, those that may not be any more: what they were made of was corrected or taken out since. Read under the game's lock. */
   spoilt?(tx: Db, rows: readonly MadeDay[]): Promise<ReadonlySet<string>>;
+  /** What is put in order before the missing days are counted, under the game's lock. */
+  before?(tx: Db): Promise<void>;
+  /** These stored days held against the facts of today. Reads only. */
+  wrongNow?(tx: Db, rows: ReadonlyArray<Pick<MadeDay, 'day' | 'content' | 'apart'> & { version?: string }>, today: string, now?: Date): Promise<Held>;
   /** What else the game writes when a day is stored, in the same transaction. */
   stored?(tx: Db, row: MadeDay): Promise<void>;
+  /** Whether what the game plays on a stored day is not what the day says any more: somebody changed one of the two by hand. */
+  strays?(tx: Db, day: string): Promise<boolean>;
   /** Two days nobody has played yet changed places: what the game keeps by day follows. */
   moved?(tx: Db, from: string, to: string): Promise<void>;
   /** How badly two stored days would sit beside their new neighbours if they changed places. */
@@ -156,11 +172,24 @@ export async function answerSet(tx: Db): Promise<string> {
   return row.id;
 }
 
-/** The newest footballer release: how famous everyone is today. */
+/** The newest finished footballer release: how famous everyone is today. */
 export async function newestRelease(tx: Db): Promise<string> {
-  const [row] = await tx<Array<{ id: string }>>`SELECT id FROM wordgame_releases ORDER BY id DESC LIMIT 1`;
-  if (!row) throw new Error('No footballer release is here, so nobody knows who is famous');
-  return row.id;
+  const id = await playersList(tx, await listInUse(tx));
+  if (!id) throw new Error('No footballer release with all its names is here, so nobody knows who is famous');
+  return id;
+}
+
+/**
+ * Everything a day is held against, by the names of its releases: the same words twice mean that nothing was corrected in
+ * between. `held`: the answer set stays the one in use until the transaction ends.
+ */
+export async function factsInUse(tx: Db, list: string | null, held = false): Promise<string> {
+  const [set] = await tx<Array<{ id: string }>>`SELECT id FROM football_grid_judge_versions WHERE status = 'active' ${held ? tx`FOR SHARE` : tx``}`;
+  const [careers] = await tx<Array<{ all: string }>>`
+    SELECT concat_ws(' ', (SELECT string_agg(DISTINCT release, ',' ORDER BY release) FROM football_grid_ruled_out),
+                          (SELECT string_agg(DISTINCT release, ',' ORDER BY release) FROM football_career_snapshot WHERE judge_version_id = ${set?.id ?? null}),
+                          (SELECT count(*) || ' ' || max(observed_at) FROM football_grid_sheets)) AS all`;
+  return [set?.id, await playersList(tx, list), careers!.all].join(' ');
 }
 
 /** From this fame up, a footballer whose release record holds no fact is looked for under his other record. */
@@ -209,6 +238,9 @@ export async function footballers(tx: Db, version: string, release: string, minF
   return out;
 }
 
+/** An id the answer set and the career pages can know; days loaded by hand hold others too. */
+export const isPlayerId = (id: string): boolean => /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(id);
+
 /** What the answer set lists for these footballers in the given families of clues, with each clue's text. */
 export async function clues(tx: Db, version: string, families: readonly string[], among: readonly Footballer[]): Promise<Clue[]> {
   const rows = await tx<Array<{ ref: string; family: string; how: string; players: string[] }>>`
@@ -244,4 +276,27 @@ export async function ruledOutLinks(tx: Db, links: ReadonlyArray<{ id: string; r
       JOIN football_grid_ruled_out r ON r.player_id = l.id AND r.expires_at > now()
      WHERE c.bit < length(r.clues) AND get_bit(r.clues, c.bit) = 1`;
   return new Set(rows.map((r) => `${r.id}|${r.ref}`));
+}
+
+/** What a stored day shows, and how long that rests. `never`: nearer than this is against the game's own rule. `rest`: the longer rest a day gets when it can. */
+export interface Resting { day: string; key: string; never: number; rest: number }
+/** Pure: how badly two stored days would sit if they changed places, or one of them where none is, by what the days around them show. */
+export function restClash(shown: readonly Resting[]): Unfit {
+  const by = new Map<string, Resting[]>();
+  const of = new Map<string, Resting[]>();
+  for (const s of shown) {
+    by.set(s.key, [...(by.get(s.key) ?? []), s]);
+    of.set(s.day, [...(of.get(s.day) ?? []), s]);
+  }
+  return (from, to) => {
+    const at = (day: string) => (day === from ? to : day === to ? from : day);
+    let [breaks, worse] = [0, 0];
+    for (const s of [...(of.get(from) ?? []), ...(of.get(to) ?? [])]) for (const near of by.get(s.key)!) {
+      const gap = Math.abs(daysApart(at(near.day), at(s.day)));
+      if (gap === 0) continue;
+      if (gap < s.never) breaks += 1;
+      else worse += Math.max(0, s.rest - gap);
+    }
+    return breaks * NO_PLACE + Math.min(worse, NO_PLACE - 1);
+  };
 }

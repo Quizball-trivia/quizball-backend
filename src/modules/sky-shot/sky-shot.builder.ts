@@ -6,7 +6,7 @@ import { ConflictError } from '../../core/errors.js';
 import { checksEnabled } from '../open-answers/open-answers.check.js';
 import { sql } from '../../db/index.js';
 import { KICKS_PER_DAY } from './sky-shot.rules.js';
-import { isPlayable, type LibraryQuestion } from './sky-shot.seed.js';
+import { countUnused } from './sky-shot.seed.js';
 
 // The Sky Shot builder is a worker on the HQ server: it makes new questions (Opus writes, two separate Opus reads review)
 // and loads the approved ones into the library. HQ sees what it is doing and can ask it for more.
@@ -76,11 +76,20 @@ export async function builderStatus(db: Db = sql, now: Date = new Date()): Promi
   return status ? { seenAt: status.seen_at.toISOString(), running: now.getTime() - status.seen_at.getTime() < SILENT_MS, doing: status.doing, detail: status.detail } : null;
 }
 
+const counting = new WeakMap<Db, { since: number; count: Promise<number> }>();
+/** A count that takes longer hangs on a query that stopped answering: the next page starts its own. */
+const SHARED_MS = 30_000;
+/** Several HQ pages ask at once, and the first count after a start takes a while: they share it. */
+export function unusedPlayable(db: Db): Promise<number> {
+  const held = counting.get(db);
+  if (held && Date.now() - held.since < SHARED_MS) return held.count;
+  const mine = { since: Date.now(), count: countUnused(db).finally(() => { if (counting.get(db) === mine) counting.delete(db); }) };
+  counting.set(db, mine);
+  return mine.count;
+}
+
 export async function builderView(db: Db = sql, now: Date = new Date()): Promise<BuilderView> {
-  const unusedRows = await db<LibraryQuestion[]>`
-    SELECT q.id, q.content FROM sky_shot_questions q WHERE q.status = 'ready'
-      AND NOT EXISTS (SELECT 1 FROM sky_shot_days d WHERE d.prompts->'prompts' @> jsonb_build_array(jsonb_build_object('id', q.id)))`;
-  const unused = unusedRows.filter(isPlayable).length;
+  const unused = await unusedPlayable(db);
   const [{ drafts }] = await db<Array<{ drafts: number }>>`SELECT count(*)::int AS drafts FROM sky_shot_questions WHERE status = 'draft'`;
   const view: BuilderView = { unused, daysInLibrary: Math.floor(unused / KICKS_PER_DAY), drafts, status: null, request: null, liveCheck: await liveCheckOf(db) };
   if (!(await present(db, 'sky_shot_build_requests'))) return view;

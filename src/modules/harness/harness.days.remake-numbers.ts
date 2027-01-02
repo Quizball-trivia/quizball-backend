@@ -1,3 +1,4 @@
+import { newGameKeys, type NewGameKey } from '../games/new-games.js';
 import { sql } from '../../db/index.js';
 import { clubPairKey } from '../wordgame-daily/wordgame-daily.seed.js';
 import { answerSet, daysApart, footballers, newestRelease } from './harness.days.facts.js';
@@ -5,12 +6,14 @@ import { kindOf } from './harness.days.mines.js';
 import { pairsNow } from './harness.days.pairs.js';
 import { BIG_NATIONS } from './harness.days.race.js';
 import { listsAround, movedLists, unrest, type NearList } from './harness.days.top10.js';
+import type { OwnKey } from './harness.days.own.js';
 import type { Plan, RemadeGame } from './harness.days.remake.js';
 
 // What a plan to make stored days again changes, in numbers: the same ones for the days as they are and as they would be.
 
 type Row = { day: string; content: object };
 type Numbers = Record<string, number>;
+const isNewGame = (game: RemadeGame): game is NewGameKey => (newGameKeys as readonly string[]).includes(game);
 const share = (n: number, of: number): number => (of ? Math.round((1000 * n) / of) / 10 : 0);
 const mean = (xs: readonly number[]): number => (xs.length ? Math.round((10 * xs.reduce((a, b) => a + b, 0)) / xs.length) / 10 : 0);
 type Count = (rows: readonly Row[]) => Numbers;
@@ -83,8 +86,19 @@ export function orderNumbers(lists: readonly NearList[], days: readonly string[]
   };
 }
 
-const COUNTS: Record<Exclude<RemadeGame, 'tenable'>, (today: string) => Promise<Count>> = {
-  'shared-player': pairs, conexiones: boards, buscaminas: () => Promise.resolve(mines), 'football-race': () => Promise.resolve(race),
+/** How a run of card days is mixed, and how soon a footballer is back. */
+const cards: Count = (rows) => {
+  const days = rows.map((r) => ({ day: r.day, cards: (r.content as { cards: Array<{ id: string; name: string; level: string }> }).cards }));
+  const least = (level: string) => (days.length ? Math.min(...days.map((d) => d.cards.filter((c) => c.level === level).length)) : 0);
+  const shown = days.flatMap((d) => d.cards.map((c) => ({ day: d.day, id: c.id, name: c.name })));
+  return {
+    'fewest easy cards in a day': least('easy'), 'fewest medium cards in a day': least('medium'), 'fewest hard cards in a day': least('hard'),
+    'cards twice in these days': shown.length - new Set(shown.map((s) => s.id)).size, 'footballers back within 7 days': backWithin(7, shown.map((s) => ({ day: s.day, key: s.name }))),
+  };
+};
+
+const COUNTS: Record<Exclude<RemadeGame, 'tenable' | 'codenames' | 'draft' | OwnKey | NewGameKey>, (today: string) => Promise<Count>> = {
+  'shared-player': pairs, conexiones: boards, buscaminas: () => Promise.resolve(mines), 'dato-falso': () => Promise.resolve(() => ({})), 'football-race': () => Promise.resolve(race), 'card-detective': () => Promise.resolve(cards),
 };
 
 export async function numbersOf(plan: Plan): Promise<{ before: Numbers; after: Numbers }> {
@@ -94,6 +108,7 @@ export async function numbersOf(plan: Plan): Promise<{ before: Numbers; after: N
     const lists = await listsAround(sql, days[0]!, days.at(-1)!);
     return { before: orderNumbers(lists, days), after: orderNumbers(movedLists(lists, new Map(plan.days.map((d) => [d.day, d.from!]))), days) };
   }
+  if (plan.game === 'codenames' || plan.game === 'draft' || plan.game === 'pistas' || plan.game === 'darts501' || isNewGame(plan.game)) return { before: {}, after: {} };
   const count = await COUNTS[plan.game](plan.madeAt.slice(0, 10));
   return { before: count(plan.days.map((d) => ({ day: d.day, content: d.before.content }))), after: count(plan.days.map((d) => ({ day: d.day, content: d.after.content }))) };
 }

@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { finishIndex } from '../../core/index-build.js';
+import { brokenNote, brokenTexts } from '../questions/broken-words.js';
 import { answerKey, buildMatcher } from './sky-shot.match.js';
 import { ANSWER_KINDS, isPeople, LOCALES, type Locale, skyShotAnswerSchema, skyShotPromptSchema, type SkyShotAnswer, type SkyShotPrompt } from './sky-shot.rules.js';
 
@@ -23,16 +25,24 @@ const SCRIPTS = [['Georgian', /\p{Script=Georgian}/u], ['Cyrillic', /\p{Script=C
 const scriptOf = (text: string): string => SCRIPTS.find(([, pattern]) => pattern.test(text))?.[0] ?? 'Latin';
 
 /** Pure: why a question may not be played yet; empty when it may. Every language the game supports is needed. */
-export function problemsOf(id: string, given: QuestionContent): string[] {
+export const problemsOf = (id: string, given: QuestionContent): string[] => finishIndex(problemSteps(id, given));
+
+/** Answers read between two pauses: a question may hold thousands, and reading them in one go held a server up for 1.7 s. */
+const ANSWERS_AT_ONCE = 50;
+
+/** problemsOf in steps, for a server that has games running (core/index-build.ts loadIndex). */
+export function* problemSteps(id: string, given: QuestionContent): Generator<void, string[]> {
   const problems: string[] = [];
   const parsed = skyShotPromptSchema.safeParse({ ...given, id });
   // A question not in the shape expected says only that: the checks below read its fields.
   if (!parsed.success) return parsed.error.issues.slice(0, 5).map((issue) => `${issue.path.join('.') || 'question'}: ${issue.message}`);
+  yield;
   // As parsed: an answer stored without other spellings has none.
   const content = parsed.data;
   // Two answers that read the same would make one of them unreachable.
   const seen = new Map<string, string>();
-  for (const answer of content.answers) {
+  for (const [at, answer] of content.answers.entries()) {
+    if (at % ANSWERS_AT_ONCE === ANSWERS_AT_ONCE - 1) yield;
     for (const spelling of [...Object.values(answer.name), ...answer.alt]) {
       const key = answerKey(spelling ?? '');
       const other = seen.get(key);
@@ -41,17 +51,28 @@ export function problemsOf(id: string, given: QuestionContent): string[] {
     }
   }
   // Every script an answer is shown in needs a spelling in it short enough to type: a Georgian player types Georgian.
-  const long = content.answers.flatMap((a) => {
+  let long: { a: SkyShotAnswer; script: string } | undefined;
+  for (const [at, a] of content.answers.entries()) {
+    if (at % ANSWERS_AT_ONCE === ANSWERS_AT_ONCE - 1) yield;
     const all = [...Object.values(a.name), ...a.alt].filter((text): text is string => typeof text === 'string');
     const scripts = new Set(Object.values(a.name).map((text) => scriptOf(text ?? '')));
-    return [...scripts].filter((script) => !all.some((text) => scriptOf(text) === script && text.length <= TYPED_MAX)).map((script) => ({ a, script }));
-  })[0];
+    const script = [...scripts].find((s) => !all.some((text) => scriptOf(text) === s && text.length <= TYPED_MAX));
+    if (script) { long = { a, script }; break; }
+  }
   if (long) problems.push(`"${long.a.name.en}" is longer than the ${TYPED_MAX} letters a player can type in ${long.script} letters: give it a shorter spelling in them`);
+  yield;
   const missing = missingLanguages(content);
   if (missing.length) {
     const example = content.answers.find((a) => missing.some((locale) => !a.name[locale]));
     problems.push(`Missing in ${missing.join(', ')}${example ? ` (for example "${example.name.en}")` : ' (the question)'}`);
   }
+  let [broken] = brokenTexts(content.question, 'question');
+  for (const [at, a] of content.answers.entries()) {
+    if (broken) break;
+    if (at % ANSWERS_AT_ONCE === ANSWERS_AT_ONCE - 1) yield;
+    [broken] = brokenTexts(a.name, `answers[${at}]`);
+  }
+  if (broken) problems.push(`${broken.path}: ${brokenNote(broken.words)}`);
   if (!content.answers.some((a) => a.tier === 0)) problems.push('No answer is marked as the obvious one (rarity 0)');
   return problems.slice(0, 12);
 }

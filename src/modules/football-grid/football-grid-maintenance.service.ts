@@ -1,10 +1,9 @@
 import { logger } from '../../core/logger.js';
+import { settledIn } from '../../core/sweep-interval.js';
 import { sql } from '../../db/index.js';
 import { acquireLock, releaseLock, startLockHeartbeat } from '../../realtime/locks.js';
 
 const INTERVAL_MS = 24 * 60 * 60 * 1_000;
-const STARTUP_MIN_DELAY_MS = 60_000;
-const STARTUP_JITTER_MS = 60_000;
 const LOCK_KEY = 'lock:football_grid:retention';
 const LOCK_TTL_MS = 60_000;
 const BATCH_SIZE = 1_000;
@@ -106,11 +105,10 @@ function tick(): void {
 export const footballGridMaintenanceService = {
   start(): void {
     if (startupTimer || intervalTimer) return;
-    const startupDelayMs = STARTUP_MIN_DELAY_MS + Math.floor(Math.random() * STARTUP_JITTER_MS);
     startupTimer = setTimeout(() => {
       startupTimer = null;
       tick();
-    }, startupDelayMs);
+    }, settledIn(6, 12));
     startupTimer.unref?.();
     intervalTimer = setInterval(tick, INTERVAL_MS);
     intervalTimer.unref?.();

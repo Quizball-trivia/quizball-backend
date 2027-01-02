@@ -6,6 +6,7 @@ import { steadyCache } from '../hq/hq.cache.js';
 import { ZONE_PICKABLE_MIN, ZONE_PICKABLE_STATS_MIN, zoneCategoryCatalog, type ZoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { countryOrders, type OrderGame } from './harness.country-orders.js';
+import { LOCAL_CATEGORY } from './harness.local-desk.pure.js';
 import { countryOf, countryOfName } from './harness.days.places.js';
 import { fromTopic, isAboutPlace } from './harness.days.top10.js';
 import { partyQuizCategories, STEERED, type SteeredCategory } from './harness.market-mix.js';
@@ -67,15 +68,15 @@ export interface LocalRows {
   race: Array<{ day: string; racers: string[] }>;
   pairs: Array<{ day: string; clubs: string[] }>;
 }
-type Kick = Pick<ZoneCategoryCatalog, 'categories' | 'filling'>;
+type Kick = Pick<ZoneCategoryCatalog, 'categories' | 'filling' | 'own' | 'ownFilling'>;
 type Takes = Readonly<Record<OrderGame, ReadonlySet<string>>>;
 /** What is read on its own; null: it could not be. */
 export interface LocalParts { kickOff: Kick | null; takes: Takes | null; quiz: Record<QuizLine, readonly SteeredCategory[] | null> }
 
 /** Pure: a category as an editor reads it. */
 export function localCategory(row: CategoryRow, kickOff: Kick, takes: Takes | null): LocalCategory {
-  const open = kickOff.categories.find((c) => c.id === row.id);
-  const some = kickOff.filling?.find((c) => c.id === row.id);
+  const open = kickOff.categories.find((c) => c.id === row.id) ?? kickOff.own?.find((c) => c.id === row.id);
+  const some = [...(kickOff.filling ?? []), ...(kickOff.ownFilling ?? [])].find((c) => c.id === row.id);
   const inside = some !== undefined && some.questions > 0;
   return {
     id: row.id, name: row.name, bank: row.bank, questions: open?.questions ?? some?.questions ?? 0,
@@ -123,7 +124,7 @@ const readRows = (today: string) => rowsCache.get(() => withStatementTimeout(asy
     categories: [...await tx<CategoryRow[]>`
       SELECT c.id::text AS id, c.market, trim(coalesce(c.name ->> 'en', c.slug)) AS name, c.is_active AS active, c.image_url IS NOT NULL AS picture, c.name ?& ${[...ROOM_LOCALES]}::text[] AS names,
              (SELECT count(*)::int FROM public.questions q WHERE q.category_id = c.id AND q.status = 'published' AND q.type = 'mcq_single') AS bank
-        FROM public.categories c WHERE c.market IS NOT NULL`],
+        FROM public.categories c WHERE c.market IS NOT NULL AND c.slug NOT LIKE ${`${LOCAL_CATEGORY}%`}`],
     boards: (await ticTacToeBoards(Object.values(PLACES).flatMap((p) => p.boards ?? []), tx)).map((b) => ({ theme: b.theme, n: b.different })),
     packs: [...await tx<LocalRows['packs']>`
       SELECT coalesce(p.title ->> 'en', p.slug) AS name, p.audience_countries AS countries, p.audience_languages <> '{}' AS languages, (SELECT count(*)::int FROM public.auction_pack_cards c WHERE c.pack_id = p.id) AS footballers

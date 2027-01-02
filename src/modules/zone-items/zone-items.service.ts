@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { AppError, ErrorCode } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
+import { isDarkArtsTester } from '../moments/dark-arts-testers.js';
+import { DARK_ART_GOALS } from '../moments/moments.constants.js';
 import { isSeason3ItemsEnabled, parseGameItemMetadata } from '../store/game-items.js';
 import { COSMETIC_SLOTS, ZONE_MATCH_GAME, type CosmeticMetadata, type CosmeticSlot } from '../store/store.types.js';
 import { zoneItemsRepo, type LoadoutValues } from './zone-items.repo.js';
@@ -39,7 +41,7 @@ interface OwnedItems {
 }
 
 async function readOwned(userId: string): Promise<OwnedItems> {
-  const cosmetics: Record<CosmeticSlot, Set<string>> = { celebration: new Set(), ball: new Set(), tifo: new Set() };
+  const cosmetics: Record<CosmeticSlot, Set<string>> = { celebration: new Set(isDarkArtsTester(userId) ? DARK_ART_GOALS : []), ball: new Set(), tifo: new Set() };
   for (const row of await zoneItemsRepo.listGameItemInventory(userId, ZONE_MATCH_GAME)) {
     const metadata = parseGameItemMetadata(row.type, row.metadata);
     if (!metadata) {

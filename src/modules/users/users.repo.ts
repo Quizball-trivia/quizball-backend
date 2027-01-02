@@ -815,6 +815,21 @@ export const usersRepo = {
     return result.count > 0;
   },
 
+  /**
+   * Of these Star Pack parts, the ones this account does not own. The user row is locked first, as a refund does, so a
+   * look saved in the same transaction can't outlive a refund that lands at the same moment.
+   */
+  async unownedPackPartsInTx(tx: TransactionSql, id: string, worn: Array<{ slot: string; partId: string }>): Promise<Array<{ slot: string; partId: string }>> {
+    await tx.unsafe('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [id]);
+    const owned = await tx.unsafe<Array<{ part: string }>>(
+      `SELECT p.metadata->>'avatarPartId' AS part FROM user_inventory ui JOIN store_products p ON p.id = ui.product_id
+       WHERE ui.user_id = $1 AND p.type = 'avatar' AND p.metadata->>'avatarPartId' = ANY($2::text[])`,
+      [id, worn.map((w) => w.partId)]
+    );
+    const has = new Set(owned.map((row) => row.part));
+    return worn.filter((w) => !has.has(w.partId));
+  },
+
   async update(id: string, data: UpdateUserData, tx?: TransactionSql): Promise<User | null> {
     const db = tx ? (tx as unknown as typeof sql) : sql;
     const phoneNumber = normalizeOptionalText(data.phoneNumber);
@@ -863,6 +878,8 @@ export const usersRepo = {
 
     // Moving between two different countries/clubs is a switch; setting one for
     // the first time or resubmitting the same (any spelling of a club) is not.
+    // Leaving a club is no switch either, but leaves a mark in club_changed_at
+    // (the epoch when it was empty), so the club picked after it is one.
     const newClub = data.favoriteClub ?? null;
     const [user] = await db<User[]>`
       WITH current_row AS (
@@ -876,19 +893,25 @@ export const usersRepo = {
           id AS flag_id, old_club_changed_at, old_country_changed_at,
           (${data.country !== undefined} AND old_country IS NOT NULL
             AND old_country IS DISTINCT FROM ${data.country ?? null}::text) AS country_switch,
-          (${data.favoriteClub !== undefined} AND NULLIF(btrim(old_club), '') IS NOT NULL
-            AND COALESCE(
+          (${data.favoriteClub !== undefined} AND ${newClub}::text IS NULL
+            AND NULLIF(btrim(old_club), '') IS NOT NULL) AS club_left,
+          (${data.favoriteClub !== undefined} AND ${newClub}::text IS NOT NULL
+            AND CASE WHEN NULLIF(btrim(old_club), '') IS NULL THEN old_club_changed_at IS NOT NULL ELSE COALESCE(
               (SELECT club_id FROM leaderboard_club_aliases WHERE alias = lower(btrim(old_club))),
               lower(btrim(old_club))
             ) IS DISTINCT FROM COALESCE(
               (SELECT club_id FROM leaderboard_club_aliases WHERE alias = lower(btrim(${newClub}::text))),
               lower(btrim(${newClub}::text))
-            )) AS club_switch
+            ) END) AS club_switch
         FROM current_row
       )
       UPDATE users
       SET ${assignments},
-        club_changed_at = CASE WHEN flags.club_switch THEN NOW() ELSE club_changed_at END,
+        club_changed_at = CASE
+          WHEN flags.club_switch THEN NOW()
+          WHEN flags.club_left THEN COALESCE(club_changed_at, 'epoch'::timestamptz)
+          ELSE club_changed_at
+        END,
         country_changed_at = CASE WHEN flags.country_switch THEN NOW() ELSE country_changed_at END
       FROM flags
       WHERE users.id = flags.flag_id

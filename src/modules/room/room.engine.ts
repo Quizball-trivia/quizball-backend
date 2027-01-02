@@ -48,7 +48,7 @@ export interface RoomStartContext {
  * `source: 'questions'`: the published multiple-choice bank instead of the game's own pool (a game with both, such as
  * Football Treble: its roster from the pool, its questions from the bank). See poolOf.
  */
-export type RoomPoolPick = (wanted: Record<string, number>, tag?: string, opts?: { history?: boolean; audience?: string[] | null; categories?: string[] | null; source?: 'pool' | 'questions' }) => Promise<RoomPoolItem[]>;
+export type RoomPoolPick = (wanted: Record<string, number>, tag?: string, opts?: { history?: boolean; audience?: string[] | null; categories?: string[] | null; source?: 'pool' | 'questions'; /** The market everybody in the match is from: only then what just that market sees may be among them (Kick Off's categories). */ market?: string | null }) => Promise<RoomPoolItem[]>;
 
 /** Who the match is for, as known when it is dealt: the human seats' interface languages (those that sent one). */
 export interface RoomDealContext {
@@ -76,6 +76,8 @@ export interface RoomEngine<Content, State extends RoomEngineState, Command, Opt
   commandSchema: z.ZodType<Command>;
   /** Validates a stored pack; null when it is not this engine's content. */
   parseContent(raw: unknown): Content | null;
+  /** The same answer, letting other players' work run in between: for a pack that takes long. */
+  parseContentInSlices?(raw: unknown): Promise<Content | null>;
   /** Validates a room's options (what the host chose: which clubs, how hard); undefined when they are not this game's. */
   parseOptions(raw: unknown): Options | undefined;
   /**
@@ -114,6 +116,8 @@ export interface RoomEngine<Content, State extends RoomEngineState, Command, Opt
   judgedByArrival?(state: State, command: Command, arrivedMs: number): boolean;
   /** Whether the phase now running takes such commands: while one waits to be handled, neither the timer nor a late command closes it. */
   openToAnswers?(state: State): boolean;
+  /** What the other player's screen may hear of a command just applied, ahead of the state (see room-signals). Absent or null: only that it was made. */
+  told?(state: State, seat: number, command: Command): { right: boolean; ms: number } | null;
   terminal(state: State): 'completed' | 'cancelled' | null;
   standings(state: State): RoomEngineStanding[];
   /**

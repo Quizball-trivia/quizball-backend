@@ -101,6 +101,19 @@ describe('Minesweeper claims', () => {
     expect(await dealt('2027-07-01')).toEqual([loaded.text.en, running.text.en]);
   });
 
+  it('keeps generator eligibility identical to main (every=false), and flags corrected birth years when hurt-checking (every=true)', async () => {
+    const loaded = asked.find((a) => /^Born (before|in \d{4} or later)/.test(a.text.en))!;
+    const claims = await claimsOf(DAY, DAY, cards, [loaded], [], []);
+    const one = [...claims[0]!.yes].find((id) => loaded.yes.includes(id) && cards.find((c) => c.id === id)!.career?.born)!;
+    const moved = cards.map((c) => (c.id === one ? { ...c, career: { ...c.career!, born: loaded.text.en.includes('before') ? '2001-01-01' : '1931-01-01' } } : c));
+    // Default generator (every=false) matches origin/main exactly: no denied filtering.
+    const [gen] = await claimsOf(DAY, DAY, moved, [loaded], [], []);
+    expect([gen!.yes.has(one), gen!.no.has(one), gen!.against]).toEqual([true, false, undefined]);
+    // Hurt-day check (every=true) flags the corrected birth year in against.
+    const [hurt] = await claimsOf(DAY, DAY, moved, [loaded], [], [], true);
+    expect([hurt!.yes.has(one), hurt!.no.has(one), hurt!.against!.has(one)]).toEqual([false, false, true]);
+  });
+
   it('asks "Born in" only where some who play for the country were born elsewhere', async () => {
     const name = `Born in ${LANDS[1]}`;
     const own = (id: string) => landsOf(u)[1]!.players.has(playerOf(id).id);

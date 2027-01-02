@@ -8,6 +8,7 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 const url = process.env.DUEL_DAYS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 const { duelDays } = await import('../../src/modules/harness/harness.duel-days.js');
+const { answerAdds } = await import('../../src/modules/harness/harness.answer-adds.js');
 const { duelPoolOverlap } = await import('../../src/modules/buscaminas/buscaminas.seed.js');
 const { duelRepo } = await import('../../src/modules/duel/duel.repo.js');
 const { roomRepo } = await import('../../src/modules/room/room.repo.js');
@@ -170,6 +171,85 @@ describe.skipIf(!url)('friend duels take the good rounds of past days', () => {
     await say('duels', 'duel', 'pistas:d20261120-2', old, 'good');
     expect(await duelDays.settle(true, TODAY)).toEqual({ asked: 0, out: 0 });
     expect(await duelDays.unread('pistas', 10)).toEqual(['pistas:d20261120-2']);
+  });
+
+  it('a spelling added to a round stays when only the loaded rounds change, and when its day is corrected', async () => {
+    await pistasDay('2026-11-20', 1, ['Berko Tarn', 'Kelvo Umbrio']);
+    await duelDays.bringIn(TODAY);
+    const accepted = async () => (await db.sql<Array<{ a: string[] }>>`SELECT payload->'answer'->'accepted' AS a FROM duel_pool WHERE item_id = 'd20261120-1'`)[0]!.a;
+    await db.sql`UPDATE duel_pool SET payload = jsonb_set(payload, '{answer,accepted}', '["berko tarn", "berco tarn"]') WHERE item_id = 'd20261120-1'`;
+    await db.sql`INSERT INTO duel_pool (game, item_id, difficulty, fingerprint, payload, enabled) VALUES ('pistas', 'loaded-1', 'easy', 'loaded', ${db.sql.json(who('Mirko Vane') as never)}, true)`;
+    expect(await duelDays.bringIn(TODAY)).toBe(0);
+    expect(await accepted()).toEqual(['berko tarn', 'berco tarn']);
+    // The days were looked at: who asks the same as the loaded one is told anew.
+    await db.sql`UPDATE duel_pool SET payload = ${db.sql.json(who('Kelvo Umbrio') as never)}, fingerprint = (SELECT fingerprint FROM duel_pool WHERE item_id = 'd20261120-2') WHERE item_id = 'loaded-1'`;
+    await duelDays.bringIn(TODAY);
+    expect((await db.sql`SELECT twins FROM duel_pool WHERE item_id = 'd20261120-2'`)[0]!.twins).toEqual(['loaded-1']);
+    expect(await accepted()).toEqual(['berko tarn', 'berco tarn']);
+    // Somebody adds one while the days are looked at: nothing is written over, and the next look takes it along.
+    await db.sql`UPDATE duel_pool SET updated_at = now() WHERE item_id = 'loaded-1'`;
+    const other = postgres(url!, { max: 1 });
+    await other.begin(async (tx) => {
+      await tx`UPDATE duel_pool SET payload = jsonb_set(payload, '{answer,accepted}', '["berko tarn", "berco tarn", "berko tam"]') WHERE item_id = 'd20261120-1'`;
+      const look = duelDays.bringIn(TODAY);
+      await vi.waitFor(async () => expect(await db.sql`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).toHaveLength(1), { timeout: 5_000 });
+      return { look };
+    }).then(({ look }) => look);
+    await other.end();
+    expect(await accepted()).toEqual(['berko tarn', 'berco tarn', 'berko tam']);
+    await duelDays.bringIn(TODAY);
+    expect(await accepted()).toEqual(['berko tarn', 'berco tarn', 'berko tam']);
+    // Only spellings stay: every other word is the day's.
+    await db.sql`UPDATE duel_pool SET payload = jsonb_set(payload, '{clues,0,text,en}', '"another clue"') WHERE item_id = 'd20261120-1'`;
+    await db.sql`UPDATE duel_pool SET updated_at = now() WHERE item_id = 'loaded-1'`;
+    await duelDays.bringIn(TODAY);
+    expect((await db.sql`SELECT payload#>>'{clues,0,text,en}' AS clue FROM duel_pool WHERE item_id = 'd20261120-1'`)[0]!.clue).toBe('clue 0 en');
+    expect(await accepted()).toEqual(['berko tarn', 'berco tarn', 'berko tam']);
+    await db.sql`UPDATE pistas_days SET rounds = ${db.sql.json(['Berko Tarn', 'Kelvo Umbrio'].map(who) as never)} WHERE day = '2026-11-20'`;
+    await duelDays.bringIn(TODAY);
+    expect(await accepted()).toEqual(['berko tarn', 'berco tarn', 'berko tam']);
+    // Another footballer in his place takes none of them over.
+    await db.sql`UPDATE pistas_days SET rounds = ${db.sql.json(['Dorvo Lent', 'Kelvo Umbrio'].map(who) as never)} WHERE day = '2026-11-20'`;
+    await duelDays.bringIn(TODAY);
+    expect(await accepted()).toEqual(['dorvo lent']);
+  });
+
+  it('a list: what the Answer Tester added stays, what somebody took out of the day goes from the copy too', async () => {
+    const list = (aliases: Record<number, string[]>, left = 9) => ({ id: 'quill-cups', difficulty: 'easy', title: all('Quill cups'), hint: all('hint'),
+      answers: Array.from({ length: left }, (_, i) => ({ id: `a${i}`, display: name(`Vesper ${'abcdefghi'[i]}`), aliases: aliases[i] ?? [] })) });
+    const setDay = (content: unknown) => db.sql`INSERT INTO ultimo_days (day, number, content_version, categories) VALUES ('2026-11-20', 1, 1, ${db.sql.json([content] as never)}) ON CONFLICT (day) DO UPDATE SET categories = excluded.categories`;
+    const copy = async () => (await db.sql<Array<{ answers: Array<{ id: string; aliases: string[] }> }>>`SELECT payload->'answers' AS answers FROM duel_pool WHERE game = 'ultimo'`)[0]!.answers;
+    const of = async (id: string) => (await copy()).find((a) => a.id === id)?.aliases;
+    const add = (at: string, text: string) => answerAdds.write(db.sql as never, { table: 'duel_pool', key: 'quill-cups', at, added: [text] }, 'add');
+    try {
+      await setDay(list({ 1: ['vesp b', 'wrong one'] }));
+      expect(await duelDays.bringIn(TODAY)).toBe(1);
+      expect(await add('a1', 'vespr b')).toEqual(['vespr b']);
+      expect(await add('a8', 'vespr i')).toEqual(['vespr i']);
+      // A wrong spelling is taken out of the day: it goes, the added one stays.
+      await setDay(list({ 1: ['vesp b'] }));
+      await duelDays.bringIn(TODAY);
+      expect([await of('a1'), await of('a8')]).toEqual([['vesp b', 'vespr b'], ['vespr i']]);
+      // A wrong answer is taken out of the day: its added spelling goes with it.
+      await setDay(list({ 1: ['vesp b'] }, 8));
+      await duelDays.bringIn(TODAY);
+      expect([await of('a1'), await of('a8'), (await copy()).length]).toEqual([['vesp b', 'vespr b'], undefined, 8]);
+      // The same list in another place of the day keeps them.
+      await db.sql`UPDATE ultimo_days SET categories = ${db.sql.json([{ ...list({}), id: 'other-cups', title: all('Other cups'), answers: list({}).answers.map((a) => ({ ...a, display: name(`Other ${a.id}`) })) }, list({ 1: ['vesp b'] }, 8)] as never)} WHERE day = '2026-11-20'`;
+      await duelDays.bringIn(TODAY);
+      const [moved] = await db.sql<Array<{ part: string; aliases: string[] }>>`SELECT day_part AS part, payload#>'{answers,1,aliases}' AS aliases FROM duel_pool WHERE item_id = 'quill-cups'`;
+      expect(moved).toEqual({ part: '2026-11-20:1', aliases: ['vesp b', 'vespr b'] });
+      // A server with older code looked at the day: what it wrote down is of another look, so the day is looked at once more.
+      const written = async () => (await db.sql`SELECT spellings->'rounds'->'quill-cups'->'a1' AS own, spellings->>'version' = version AS fits FROM harness.past_days WHERE game = 'ultimo'`)[0]!;
+      for (const older of [db.sql`spellings = NULL`, db.sql`spellings = jsonb_set(spellings, '{version}', '"1:0:1"')`]) {
+        await db.sql`UPDATE harness.past_days SET ${older} WHERE game = 'ultimo'`;
+        await duelDays.bringIn(TODAY);
+        expect(await written()).toEqual({ own: ['vesp b'], fits: true });
+        expect((await db.sql`SELECT payload#>'{answers,1,aliases}' AS a FROM duel_pool WHERE item_id = 'quill-cups'`)[0]!.a).toEqual(['vesp b', 'vespr b']);
+      }
+    } finally {
+      await db.sql`DELETE FROM ultimo_days WHERE day = '2026-11-20'`;
+    }
   });
 
   it('a corrected round is told apart from the others again, from both sides', async () => {

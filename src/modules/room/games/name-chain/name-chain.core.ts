@@ -1,3 +1,4 @@
+import { inSlices } from '../../../../core/index-build.js';
 import { everyRecord, type Universe } from '../../../footballers/footballers.universe.js';
 
 /**
@@ -29,23 +30,37 @@ export function startBucket(pid: string): StartBucket {
   return ((h >>> 0) % 2) as StartBucket;
 }
 
-function unusedOn(universe: Universe, letter: string, played: ReadonlySet<string>): number {
-  const used = everyRecord(played, universe.player);
-  let count = 0;
-  for (const pid of universe.starting(letter)) {
-    // A footballer with two records on this letter is one answer.
-    const twin = universe.player(pid)?.records?.find((record) => universe.starts(record).includes(letter));
-    if (!used.has(pid) && (twin ?? pid) === pid) count += 1;
+/** A footballer with two records on this letter is one answer. */
+const answersFor = (universe: Universe, letter: string, pid: string): boolean =>
+  (universe.player(pid)?.records?.find((record) => universe.starts(record).includes(letter)) ?? pid) === pid;
+
+const answersByLetter = new WeakMap<Universe, Map<string, ReadonlySet<string>>>();
+/** The footballers who answer a letter, each under one record (worked out once per release: a chain asks for every letter). */
+function answersOn(universe: Universe, letter: string): ReadonlySet<string> {
+  let letters = answersByLetter.get(universe);
+  if (!letters) answersByLetter.set(universe, (letters = new Map()));
+  let answers = letters.get(letter);
+  if (!answers) {
+    answers = new Set(universe.starting(letter).filter((pid) => answersFor(universe, letter, pid)));
+    letters.set(letter, answers);
   }
+  return answers;
+}
+
+function unusedOn(universe: Universe, letter: string, played: ReadonlySet<string>): number {
+  const answers = answersOn(universe, letter);
+  let count = answers.size;
+  for (const pid of everyRecord(played, universe.player)) if (answers.has(pid)) count -= 1;
   return count;
 }
 
+const poolKey = (bucket: StartBucket | null, minFame: number): string => `${bucket}:${minFame}`;
 const startPools = new WeakMap<Universe, Map<string, string[]>>();
 /** Every footballer of a bucket at least this well known, in a fixed order (computed once per release). */
 function startPool(universe: Universe, bucket: StartBucket | null, minFame: number): string[] {
   let pools = startPools.get(universe);
   if (!pools) startPools.set(universe, (pools = new Map()));
-  const key = `${bucket}:${minFame}`;
+  const key = poolKey(bucket, minFame);
   let pool = pools.get(key);
   if (!pool) {
     const seen = new Set<string>();
@@ -62,6 +77,49 @@ function startPool(universe: Universe, bucket: StartBucket | null, minFame: numb
     pools.set(key, pool);
   }
   return pool;
+}
+
+/** Short: nobody waits for it, and others play meanwhile. */
+const WARM_SLICE_MS = 5;
+const warmed = new WeakSet<Universe>();
+const warming = new WeakMap<Universe, Promise<void>>();
+export const startsReady = (universe: Universe): boolean => warmed.has(universe);
+/**
+ * Works out what `pickStart` needs of a release before anybody plays on it, in slices: at once it holds every player on
+ * this server up for a second. Without it `pickStart` still works all of it out itself, with the same result.
+ */
+export function warmStarts(universe: Universe): Promise<void> {
+  if (warmed.has(universe)) return Promise.resolve();
+  let work = warming.get(universe);
+  if (!work) {
+    work = (async () => {
+      let letters = answersByLetter.get(universe);
+      if (!letters) answersByLetter.set(universe, (letters = new Map()));
+      const known: Record<StartBucket, Set<string>> = { 0: new Set(), 1: new Set() };
+      const answers = new Map<string, Set<string>>();
+      // One run over all letters: the pauses count across them.
+      const all = function* (): Generator<[string, string]> {
+        for (const letter of universe.alphabet) {
+          answers.set(letter, new Set());
+          for (const pid of universe.starting(letter)) yield [letter, pid];
+        }
+      };
+      await inSlices(all(), ([letter, pid]) => {
+        if (answersFor(universe, letter, pid)) answers.get(letter)!.add(pid);
+        if (universe.player(pid)!.fame >= START_MIN_FAME) known[startBucket(pid)].add(pid);
+      }, WARM_SLICE_MS);
+      for (const [letter, found] of answers) if (!letters.has(letter)) letters.set(letter, found);
+      let pools = startPools.get(universe);
+      if (!pools) startPools.set(universe, (pools = new Map()));
+      for (const bucket of [0, 1] as const) {
+        const key = poolKey(bucket, START_MIN_FAME);
+        if (!pools.has(key)) pools.set(key, [...known[bucket]].sort());
+      }
+      warmed.add(universe);
+    })().finally(() => { warming.delete(universe); });
+    warming.set(universe, work);
+  }
+  return work;
 }
 
 /**
@@ -117,4 +175,59 @@ export function examplesOn(universe: Universe, played: ReadonlySet<string>, lett
     if (shown.length >= limit) break;
   }
   return shown;
+}
+
+export interface FootballerFactRecord {
+  pid: string;
+  /** Durable identity of the real person; two pids with the same personId are twin records of one footballer. */
+  personId: string;
+  name: string;
+  game: string;
+  aliases: readonly string[];
+}
+
+/**
+ * Compares every footballer indexed in a Name Chain release against our football records: every pid must exist in the
+ * records, its full name and game name (which governs the chain's letters) must match, every accepted alias must belong
+ * to that footballer, and twin records of the same real person must be linked so a player cannot be accepted twice.
+ */
+export function universeRecordProblems(
+  universe: Universe,
+  records: ReadonlyMap<string, FootballerFactRecord>,
+): string[] {
+  const problems: string[] = [];
+  const indexed = new Set<string>();
+  for (const letter of universe.alphabet) {
+    for (const pid of universe.starting(letter)) indexed.add(pid);
+  }
+  const byPerson = new Map<string, string[]>();
+  for (const pid of [...indexed].sort()) {
+    const player = universe.player(pid);
+    if (!player) continue;
+    const rec = records.get(pid);
+    if (!rec) {
+      problems.push(`${pid} (${player.name}): not in our football records`);
+      continue;
+    }
+    if (player.name !== rec.name) problems.push(`${pid}: claims name “${player.name}”, records say “${rec.name}”`);
+    if (player.game !== rec.game) problems.push(`${pid}: claims game name “${player.game}”, records say “${rec.game}”`);
+    const allowed = new Set(rec.aliases);
+    for (const alias of player.aliases) {
+      if (!allowed.has(alias)) problems.push(`${pid}: alias “${alias}” is not in our records`);
+    }
+    const list = byPerson.get(rec.personId);
+    if (list) list.push(pid);
+    else byPerson.set(rec.personId, [pid]);
+  }
+  for (const [personId, pids] of byPerson) {
+    if (pids.length < 2) continue;
+    for (const pid of pids) {
+      const linked = new Set(universe.player(pid)?.records ?? [pid]);
+      const missing = pids.filter((other) => !linked.has(other));
+      if (missing.length) {
+        problems.push(`${pid} (${personId}): unlinked twin record ${missing.join(', ')}`);
+      }
+    }
+  }
+  return problems;
 }

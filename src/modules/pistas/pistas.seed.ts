@@ -3,7 +3,7 @@ import type { Sql } from 'postgres';
 import { resolveSeedTarget, type SeedTargetName } from '../buscaminas/buscaminas.seed.js';
 import { CLUES_PER_ROUND, ROUNDS_PER_DAY } from './pistas.constants.js';
 import { addDays, CONTENT_START, dayNumber } from './pistas.days.js';
-import { containsWords, normalizeAnswer, samePlayer } from './pistas.normalize.js';
+import { containsWords, normalizeAnswer, playersKnown } from './pistas.normalize.js';
 import {
   CLUE_KINDS, PISTAS_DIFFICULTIES, PISTAS_LOCALES, type Clue, type ClueKind, type LocalizedText, type PistasDayRow, type PistasDifficulty,
   type StoredRound,
@@ -232,9 +232,9 @@ export async function duelPoolOverlap(sql: Sql, rows: readonly PistasDayRow[]): 
   const pool = await sql<Array<{ answer: { display: Record<string, string>; accepted: string[] } }>>`
     SELECT payload->'answer' AS answer FROM duel_pool WHERE game = 'pistas' AND enabled AND day_part IS NULL
   `;
-  const players = pool.map((item) => ({ display: Object.values(item.answer?.display ?? {}), accepted: item.answer?.accepted ?? [] }));
+  const players = playersKnown(pool.map((item) => ({ display: Object.values(item.answer?.display ?? {}), accepted: item.answer?.accepted ?? [] })));
   return rows.reduce((n, row) => n + row.rounds.filter((round) =>
-    players.some((player) => samePlayer({ display: Object.values(round.answer.display), accepted: round.answer.accepted }, player))).length, 0);
+    players.has({ display: Object.values(round.answer.display), accepted: round.answer.accepted })).length, 0);
 }
 
 export async function seedDays(

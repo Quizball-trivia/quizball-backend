@@ -1,5 +1,6 @@
 import { rollout, rolloutKey } from './modules/auth/jwks-rollout.js';
 import { monitorReplicas } from './core/replica-monitor.js';
+import { startStallRecorder } from './core/stall-recorder.js';
 import { getRedisClient as replicaRedis } from './realtime/redis.js';
 import { startPartyRewardReconciler, stopPartyRewardReconciler } from './realtime/party-reward-reconciler.js';
 import { startMobilePushWorker,stopMobilePushWorker } from './modules/notifications/mobile-push.worker.js';
@@ -14,9 +15,12 @@ import { startPlayerEventsWorker, stopPlayerEventsWorker } from './modules/playe
 import { startTableDerbyStatsSync, stopTableDerbyStatsSync } from './modules/partner-stats/index.js';
 import { startHqLinkedGuestWorker, stopHqLinkedGuestWorker } from './modules/hq/index.js';
 import { startAnswerSeat } from './modules/open-answers/open-answers.seat.js';
+import { startGuestDaysTimer, stopGuestDaysTimer } from './modules/daily-challenges/guest-days.maker.js';
+import { startLocalQuestionsTimer, stopLocalQuestionsTimer } from './modules/daily-challenges/local-questions.js';
 import { startCountryPlaysLoop, startGameBuildLoop, startMakerSwitches, startReportsLoop, startShowPackLoop, startTryAgainLoop, stopCountryPlaysLoop, stopGameBuildLoop, stopReportsLoop, stopShowPackLoop, stopTryAgainLoop } from './modules/harness/index.js';
 import { marketMixService } from './modules/markets/index.js';
 import { startPartnerJanitor, stopPartnerJanitor } from './modules/partners/partner-janitor.js';
+import { startAdsSettlementWorker, stopAdsSettlementWorker } from './modules/ads/index.js';
 import { startPartnerDailiesSweeper, stopPartnerDailiesSweeper } from './modules/partners/games/dailies/daily-sweeper.js';
 import { startQuizBoardSweeper, stopQuizBoardSweeper } from './modules/partners/games/quiz-board/index.js';
 import { startPartnerRtgMinesSweeper, stopPartnerRtgMinesSweeper } from './modules/partners/games/road-to-goal/partner-rtg-mines.sweeper.js';
@@ -31,6 +35,7 @@ import { startContentGapsSweeper, stopContentGapsSweeper } from './modules/conte
 import { stopAppTelemetry } from './modules/app-telemetry/app-telemetry.queue.js';
 import { startAppTelemetrySweeper, stopAppTelemetrySweeper } from './modules/app-telemetry/app-telemetry.sweeper.js';
 import { startItemOwnershipSweeper, stopItemOwnershipSweeper } from './modules/items/items.ownership.js';
+import { startAllItemsSweeper, stopAllItemsSweeper } from './modules/store/all-items.js';
 import { startRealMoneyReconciler, stopRealMoneyReconciler } from './modules/store/real-money.reconcile.js';
 import { startTriviaMinesSweeper, stopTriviaMinesSweeper, startTriviaMinesBots, stopTriviaMinesBots } from './modules/trivia-mines/index.js';
 import { startFreeKicksSweeper, stopFreeKicksSweeper, startFreeKicksBots, stopFreeKicksBots } from './modules/free-kicks/index.js';
@@ -38,6 +43,7 @@ import { startBuscaminasReadinessCheck } from './modules/buscaminas/index.js';
 import { startPistasReadinessCheck } from './modules/pistas/index.js';
 import { startUltimoReadinessCheck } from './modules/ultimo/index.js';
 import { startSharedPlayerDailyReadinessCheck } from './modules/shared-player-daily/shared-player-daily.service.js';
+import { startSharedPlayerDailySweep } from './modules/shared-player-daily/shared-player-daily.countries.js';
 import { startSkyShotLearner } from './modules/sky-shot/sky-shot.learn.js';
 import { startSkyShotReadinessCheck } from './modules/sky-shot/sky-shot.service.js';
 import { startNameChainDailyReadinessCheck } from './modules/name-chain-daily/name-chain-daily.service.js';
@@ -49,9 +55,11 @@ import { startFootballRaceReadinessCheck } from './modules/football-race/index.j
 import { startCodenamesReadinessCheck } from './modules/codenames/index.js';
 import { startDatoFalsoReadinessCheck } from './modules/dato-falso/index.js';
 import { startConexionesReadinessCheck } from './modules/conexiones/index.js';
+import { startNewGamesReadinessCheck } from './modules/new-games/new-games.service.js';
 import { warmRaceTournaments } from './modules/room/games/football-race/football-race.releases.js';
 import { isRoomGameEnabled } from './modules/room/room.config.js';
 import { dailyBoardWarmer } from './modules/grid-daily/grid-daily.warm.js';
+import { countryBoardsToWarm } from './modules/grid-daily/grid-daily.countries.js';
 import { gridDailyContent } from './modules/grid-daily/grid-daily.service.js';
 import { startGridDailyReadinessCheck } from './modules/grid-daily/index.js';
 import { startFootballerNamesLoader } from './modules/footballers/footballers.names.loader.js';
@@ -59,7 +67,8 @@ import { warmFootballGridNamesakes } from './modules/football-grid/football-grid
 import { footballGridJudge, footballGridJudgeWarmer } from './modules/football-grid/football-grid-judge.service.js';
 import { warmGridRoster } from './modules/football-grid/football-grid-typeahead.controller.js';
 import { overlaysForStart } from './modules/wordgame-daily/wordgame-daily.shared.js';
-import { registerReadinessGate, registerWarmup } from './core/readiness.js';
+import { registerReadinessGate, registerWarmup, untilLoaded } from './core/readiness.js';
+import { countryDailySwitches } from './modules/daily/daily.countries.settings.js';
 import { createServer } from 'http';
 import { startSeason3FeedbackWorker, stopSeason3FeedbackWorker } from './modules/feedback/season3.service.js';
 import { startRewards, stopRewards } from './modules/rewards/rewards.ranked.js';
@@ -68,6 +77,7 @@ import { stopWlRewardsWorker } from './modules/weekend-league/wl-rewards.js';
 import { createApp } from './app.js';
 import { config } from './core/config.js';
 import { startContentFreshnessCheck } from './core/content-freshness.js';
+import { startAllowedWords } from './modules/questions/broken-words.allowed.js';
 import { logger } from './core/logger.js';
 import { shutdownLokiLogStream } from './core/loki.js';
 import { shutdownTelemetry } from './core/otel.js';
@@ -152,8 +162,13 @@ startReportsLoop();
 startCountryPlaysLoop();
 // Questions whose check broke off go through it again.
 startTryAgainLoop();
+startLocalQuestionsTimer();
+registerReadinessGate('country-days', countryDailySwitches.loaded);
+void untilLoaded(async () => { await countryDailySwitches.get(); return countryDailySwitches.loaded(); });
+startGuestDaysTimer();
 startGameBuildLoop();
 startPartnerJanitor();
+startAdsSettlementWorker();
 startPartnerDailiesSweeper();
 startQuizBoardSweeper();
 startPartnerRtgMinesSweeper();
@@ -166,6 +181,7 @@ startSquadSpinSweeper();
 startContentGapsSweeper();
 startAppTelemetrySweeper();
 startItemOwnershipSweeper();
+startAllItemsSweeper();
 startRealMoneyReconciler();
 startSquadSpinBots();
 startTriviaMinesSweeper();
@@ -189,6 +205,7 @@ startPistasReadinessCheck();
 startUltimoReadinessCheck();
 startSkyShotReadinessCheck();
 startSkyShotLearner();
+startSharedPlayerDailySweep();
 registerWarmup('shared-player-daily', startSharedPlayerDailyReadinessCheck());
 registerWarmup('name-chain-daily', startNameChainDailyReadinessCheck());
 startFootballerNamesLoader();
@@ -201,6 +218,7 @@ startFootballRaceReadinessCheck();
 startCodenamesReadinessCheck();
 startDatoFalsoReadinessCheck();
 startConexionesReadinessCheck();
+startNewGamesReadinessCheck();
 // A room match must never wait on a cold release load under its lock: load the enabled release at boot.
 if (isRoomGameEnabled('football_race')) {
   void warmRaceTournaments().then(
@@ -218,6 +236,7 @@ footballGridJudgeWarmer.start();
 const warmBoards = dailyBoardWarmer({
   version: footballGridJudgeWarmer.warmedVersion,
   days: () => gridDailyContent.get(),
+  countries: () => countryBoardsToWarm(),
   load: (id, version) => footballGridJudge.getJudgedBoard(id, version),
   failed: (err) => logger.warn({ err }, 'Grid daily board prefetch failed'),
 });
@@ -261,6 +280,12 @@ if (config.NODE_ENV !== 'local' && config.DB_WATCHDOG_ENABLED) {
   dbWatchdog.start();
 }
 startContentFreshnessCheck();
+startAllowedWords();
+
+// Names what makes this server stand still. It begins once the loading at start, which is known to be busy, is over.
+if (config.NODE_ENV !== 'local' && config.STALL_RECORDER_ENABLED) {
+  setTimeout(() => { startStallRecorder(); }, 3 * 60_000).unref();
+}
 
 // Graceful shutdown: hand the players over, let local work run out, then close from the outside in.
 // scripts/chaos/deploy-handover.ts plays a deploy against real servers.
@@ -320,6 +345,8 @@ const shutdown = async (signal: string) => {
   stopReportsLoop();
   stopCountryPlaysLoop();
   stopTryAgainLoop();
+  stopLocalQuestionsTimer();
+  stopGuestDaysTimer();
   stopGameBuildLoop();
   const workersStopped = allOf([
     stopAiFriendResponder(),
@@ -333,6 +360,7 @@ const shutdown = async (signal: string) => {
     stopTableDerbyStatsSync(),
     stopHqLinkedGuestWorker(),
     stopPartnerJanitor(),
+    stopAdsSettlementWorker(),
     stopPartnerDailiesSweeper(),
     stopQuizBoardSweeper(),
     stopPartnerRtgMinesSweeper(),
@@ -395,7 +423,7 @@ const shutdown = async (signal: string) => {
   phase = 'dependencies';
   // Requests are done: drain the content-gap and analytics-event buffers and let a running sweep finish, before the pool closes.
   await bounded('buffers', 5_000, allOf([
-    stopContentGapsRecorder(), stopContentGapsSweeper(), stopAppTelemetry(), stopItemOwnershipSweeper(), stopRealMoneyReconciler(), shutdownAnalyticsEvents(),
+    stopContentGapsRecorder(), stopContentGapsSweeper(), stopAppTelemetry(), stopItemOwnershipSweeper(), stopAllItemsSweeper(), stopRealMoneyReconciler(), shutdownAnalyticsEvents(),
   ]));
   await bounded('connections', 7_000, allOf([closeRedisClients(SUBSCRIBER_QUIT_MS * CLOSE_SCALE), shutdownPostHog(), shutdownTelemetry(), disconnectDb()]));
   logger.info({ ...handover, botSeats, totalMs: Date.now() - startedAt }, 'Server closed');

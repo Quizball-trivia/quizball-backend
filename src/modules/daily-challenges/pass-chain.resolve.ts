@@ -1,3 +1,4 @@
+import { inSlices } from '../../core/index-build.js';
 import { foldLatin } from '../../lib/latin-fold.js';
 import { currentFootballerNames, holdersOfText, namesPending, type FootballerNames } from '../footballers/footballers.names.js';
 import { nameList, readName } from '../name-reader/name-reader.js';
@@ -30,6 +31,9 @@ function keys(row: PassChainNamed): string[] {
   if (!found) keysOf.set(row, (found = row.normalized_aliases.map(foldLatin)));
   return found;
 }
+
+/** Folds every row's names ahead, with pauses: the first answer after a load of the pool did it for thousands at once. */
+export const preparePassChainNames = (rows: readonly PassChainNamed[]): Promise<void> => inSlices(rows, (row) => { keys(row); });
 
 export function levenshtein(a: string, b: string): number {
   const prev = Array.from({ length: b.length + 1 }, (_, i) => i);

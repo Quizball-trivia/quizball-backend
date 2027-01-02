@@ -37,6 +37,42 @@ describe('solo run', () => {
     expect(() => say(s, day, 'Aro Bandel', null)).toThrow();
     expect(() => giveUp(s)).toThrow();
   });
+
+  it('shared surname with two holders on the board returns free ambiguous + sorted choices, persists reason across reconnect, and keeps older ambiguous without choices', () => {
+    const bothCat = { ...category(), entries: [...category().entries, { eid: 'p13', value: 25 }] };
+    const bothDay: Day = { category: bothCat, directory, coverage: new Set([...coverage, 'p13']) };
+    const s = say(newState({ locale: 'en' }), bothDay, 'Zorr', null);
+    expect(s.d).toHaveLength(0);
+    expect(s.last?.v).toBe('ambiguous');
+    expect(s.last?.r).toBe('board_surname');
+    // Reconnect (JSON round-trip of stored state) still shows the choices cleanly.
+    const reconnected = JSON.parse(JSON.stringify(s));
+    const shown = publicState(reconnected, '2026-11-01', bothDay, 0, { ranked: true, disclose: false });
+    expect(shown.last?.choices).toEqual([
+      { eid: 'p13', label: 'Bo Zorr', qualifier: null },
+      { eid: 'p12', label: 'Yan Zorr', qualifier: null },
+    ]);
+    // Older/legacy ambiguous state written without `r` (e.g. from an older server or non-board_surname ambiguity) shows NO choices and does not error.
+    const legacyState = JSON.parse(JSON.stringify({ ...s, last: { v: 'ambiguous', t: 'Zorr', e: null, x: null, b: 501, a: 501 } }));
+    const legacyView = publicState(legacyState, '2026-11-01', bothDay, 0, { ranked: true, disclose: false });
+    expect(legacyView.last?.verdict).toBe('ambiguous');
+    expect(legacyView.last?.choices).toBeUndefined();
+    // Non-board_surname ambiguous answer (0 holders of 'Zorr' on board, with p13 uncovered) has no `r` and emits NO choices.
+    const noZorrDay: Day = { category: { ...category(), entries: category().entries.filter((e) => e.eid !== 'p12') }, directory, coverage: new Set([...coverage].filter((id) => id !== 'p13')) };
+    const zeroAmb = say(newState({ locale: 'en' }), noZorrDay, 'Zorr', null);
+    expect(zeroAmb.last?.v).toBe('ambiguous');
+    expect(zeroAmb.last?.r).toBeUndefined();
+    expect(publicState(zeroAmb, '2026-11-01', noZorrDay, 0, { ranked: true, disclose: false }).last?.choices).toBeUndefined();
+    // Picking Yan Zorr scores him; typing bare "Zorr" again still asks "please choose" (never farms Bo Zorr).
+    const afterPick = say(reconnected, bothDay, 'Yan Zorr', 'p12');
+    expect(afterPick.d).toHaveLength(1);
+    expect(afterPick.last?.v).toBe('score');
+    expect(afterPick.last?.r).toBeUndefined();
+    const again = say(afterPick, bothDay, 'Zorr', null);
+    expect(again.d).toHaveLength(1);
+    expect(again.last?.v).toBe('ambiguous');
+    expect(again.last?.r).toBe('board_surname');
+  });
 });
 
 describe('what a run shows', () => {

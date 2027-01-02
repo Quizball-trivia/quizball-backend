@@ -62,9 +62,9 @@ export type TrebleCommand = z.infer<typeof trebleCommandSchema>;
 const optionsSchema = z.object({ length: z.enum(GAME_LENGTHS as unknown as [GameLength, ...GameLength[]]), extras: z.boolean() }).strict();
 
 const l10n = z.record(z.string(), z.string());
-const rosterSchema = z.object({
+export const rosterSchema = z.object({
   leagues: z.array(z.object({ id: z.string().min(1), name: l10n, short: z.string().min(1) })).min(1),
-  players: z.array(z.object({ id: z.string().min(1), name: z.string().min(1), club: z.string(), league: z.string().min(1), points: z.number().int().min(1).max(40) })).min(1),
+  players: z.array(z.object({ id: z.string().min(1).max(80), name: z.string().min(1), club: z.string(), clubId: z.string().min(1).max(80).optional(), league: z.string().min(1), points: z.number().int().min(1).max(40) })).min(1),
 });
 const cardSchema = z.object({ id: z.string().min(1), kind: z.literal('choice'), prompt: l10n, options: z.array(l10n).length(4), answer: z.number().int().min(0).max(3) });
 const contentSchema = z.object({
@@ -79,7 +79,7 @@ const contentSchema = z.object({
 export function rosterFits(roster: z.infer<typeof rosterSchema>): boolean {
   const ids = new Set(roster.leagues.map((l) => l.id));
   const needed = [...new Set(BOARD.flatMap((s) => (s.league ? [s.league] : [])))];
-  return needed.every((id) => ids.has(id) && roster.players.some((p) => p.league === id)) && roster.players.every((p) => ids.has(p.league))
+  return ids.size === roster.leagues.length && needed.every((id) => ids.has(id) && roster.players.some((p) => p.league === id)) && roster.players.every((p) => ids.has(p.league))
     && new Set(roster.players.map((p) => p.id)).size === roster.players.length;
 }
 
@@ -148,7 +148,7 @@ const readTyped: ListReader = (card, text) => {
   let list = nameLists.get(card);
   if (!list) nameLists.set(card, (list = nameList(card.accepted.map(([name, ...aliases]) => ({ names: [name], aliases })))));
   const names = currentFootballerNames();
-  const read = readName(list, text, names);
+  const read = readName(list, text, names, { whole: true });
   if (read.kind === 'one') return read.index;
   return read.kind === 'several' ? 'several' : namesPending(names, text) ? null : readPartOfOne(list, text, () => true, currentTeamNames());
 };
@@ -187,6 +187,23 @@ const wrap = (game: BoardState, status: RoomSeatStatus[], nowMs: number, prev?: 
   if (prev && prev.game === game && prev.status === status && prev.deadline === deadline) return prev;
   return { game, status, deadline };
 };
+
+/**
+ * Where a card a player saw stands in the `itemIds` of its deal (the list of footballers is first), or null when it was
+ * never drawn in this game. A drawn card goes to the back of its deck, so the deck is the first one turned on by as many.
+ */
+export function drawnCard(board: unknown, raw: unknown, card: string): number | null {
+  const content = trebleRoomEngine.parseContent(raw);
+  const game = board as BoardState | null;
+  if (!content || !Array.isArray(game?.seats) || !Array.isArray(game.deck) || !Array.isArray(game.scoutDeck)) return null;
+  const { challenges, scouting } = content.pack;
+  const first = trebleRoomEngine.start(game.seats.length, content, 0).game;
+  for (const [now, then, cards, before] of [[game.deck, first.deck, challenges, 1], [game.scoutDeck, first.scoutDeck, scouting, 1 + challenges.length]] as const) {
+    const at = then.indexOf(card);
+    if (at >= 0) return at < then.indexOf(now[0]!) ? before + cards.findIndex((c) => c.id === card) : null;
+  }
+  return null;
+}
 
 /** Ties (same trophies, points and money among seats still playing) share a place; seats that left come after. */
 export function trebleStandings(g: BoardState): RoomEngineStanding[] {

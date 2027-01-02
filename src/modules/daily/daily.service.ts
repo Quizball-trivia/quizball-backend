@@ -30,6 +30,8 @@ export interface LeaderboardResponse<Entry> {
 export interface DailyServiceRepo<State, Row extends DailyRunRowBase<State>, Entry> {
   withTx<T>(fn: (tx: TransactionSql) => Promise<T>): Promise<T>;
   lockDay(tx: TransactionSql, day: string): Promise<number | null>;
+  /** Whether the day was taken out for new players. Asked under `lockDay`; a game without it takes none out. */
+  takenOut?(tx: TransactionSql, day: string): Promise<boolean>;
   dayVersion(tx: TransactionSql, day: string): Promise<number | null>;
   insertRun(tx: TransactionSql, data: { id: string; player: DailyPlayer; day: string; ranked: boolean; contentVersion: number; state: State; closesAt: Date }): Promise<Row | null>;
   lockOwnRun(tx: TransactionSql, player: DailyPlayer, day: string): Promise<Row | null>;
@@ -209,7 +211,7 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
    */
   async function recordOrUnrank(tx: Tx, row: Row, at: number): Promise<Row> {
     const saved = await recordProjection(tx, row, at);
-    if (!saved.ranked || saved.done || rules.project(saved.state, at) === saved.state) return saved;
+    if (!saved.ranked || saved.done || rules.project(saved.state, at) === saved.state || rules.pending?.(saved.state, at)) return saved;
     const unranked = await deps.repo.unrankClosedRun(tx, saved.id);
     return unranked ? recordProjection(tx, unranked, at) : saved;
   }
@@ -279,13 +281,15 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
     let finishedHere = false;
     const response = await loadingFirst(() => deps.repo.withTx(async (tx) => {
       await lockServedDay(tx, day);
-      const inserted = await deps.repo.insertRun(tx, {
+      // Taken out: nobody new gets it, and who has begun goes on below.
+      const out = deps.repo.takenOut ? await deps.repo.takenOut(tx, dayId) : false;
+      const inserted = out ? null : await deps.repo.insertRun(tx, {
         id: randomUUID(), player, day: dayId, ranked: live && player.kind === 'member', contentVersion: day.contentVersion,
         state: rules.newState(context), closesAt: dayEndsAt(dayId),
       });
       if (inserted) return respond(inserted, day, await nowMs(tx), tx);
       let row = await deps.repo.lockOwnRun(tx, player, dayId);
-      if (!row) throw staleState();
+      if (!row) throw out ? new NotFoundError('Day not available') : staleState();
       // What the clock settled before the day closed is recorded first, so a run finished in time keeps its rank;
       // what it settled after (the database clock decides, even when this request began before midnight) as practice.
       const at = await nowMs(tx);
@@ -358,6 +362,29 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
     return response;
   }
 
+  /**
+   * A change the server makes to a run on its own: the outcome of a move it took in at `at` (a check that ended later).
+   * A finished run may gain points by it and keeps its finish time. `bump`: the page must read the run again before its
+   * next move. False: `step` had nothing to change, or the run is gone or on other content.
+   */
+  async function amend(runId: string, step: (s: State, day: Day, now: number) => { state: State; at: number; bump: boolean } | null): Promise<boolean> {
+    const content = await deps.content();
+    return deps.repo.withTx(async (tx) => {
+      const move = await lockMove(tx, runId, content);
+      if (!move?.row || !move.day || move.row.content_version !== move.day.contentVersion) return false;
+      const { row, day } = move;
+      const out = step(row.state, day, move.at ?? await nowMs(tx));
+      if (!out) return false;
+      const saved = await deps.repo.saveState(tx, row.id, {
+        state: out.state, stateVersion: row.state_version + (out.bump ? 1 : 0), contentVersion: row.content_version, completion: rules.completion(out.state),
+      }, row.completed_at ?? new Date(out.at));
+      if (!saved) return false;
+      await rewardFinish(tx, row, saved, true);
+      if (saved.done && saved.ranked) forgetBoard(saved.day, saved.state);
+      return true;
+    });
+  }
+
   async function current(player: DailyPlayer, dayId: string | undefined): Promise<RunResponse<Public> | { run: null }> {
     const content = await deps.content();
     const target = dayId ?? releaseDay(deps.now());
@@ -382,6 +409,7 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
   return {
     start,
     mutate,
+    amend,
 
     /** The player's run of `dayId` (default: today); none until /start created it, or while /start must move it onto corrected content. */
     current(player: DailyPlayer, dayId: string | undefined): Promise<RunResponse<Public> | { run: null }> {

@@ -30,7 +30,7 @@ function payload() {
           connected: true,
           source: 'own',
           visitorsByDay: dates.slice(-n).map((date) => ({ date, visitors: 4, pageviews: 7 })),
-          topCountries: [],
+          topCountries: [{ country: 'TR', visitors: 2 }, { country: 'unknown', visitors: 1 }, { country: 'BR', visitors: 3 }],
           topReferrers: [],
           topPages: [],
           funnel: { visitors: 4, signups: 1, firstMatch: 1 },
@@ -52,7 +52,11 @@ function payload() {
         matches: 2,
         synced_at: '2026-12-12 17:00',
       })),
-      countries: [],
+      countries: [
+        { country: 'AR', registered: 30, played: 9, active7: 2, active30: 4, active90: 8 },
+        { country: 'unknown', registered: 5, played: 1, active7: 0, active30: 1, active90: 1 },
+        { country: 'GE', registered: 60, played: 12, active7: 3, active30: 6, active90: 9 },
+      ],
       retention: Array.from({ length: 16 }, (_, i) => ({
         cohort_start: addDays(today, -5 - i * 7),
         size: 4,
@@ -155,6 +159,12 @@ it('shares a single validated download across HQ pages and keeps the old timesta
   expect(p.series.at(-1)).toMatchObject({ matches: 10, activePlayers: 10, newUsers: 4 });
   expect((await hq.analytics(90)).series[0]).toMatchObject({ date: dates[0], activePlayers: 10, newUsers: 4 });
   expect(m.registered).toBe(105);
+  // Each number by country, biggest first; accounts and visitors without one are in the totals only.
+  expect(m.countries).toEqual([
+    { country: 'GE', registered: 60, played: 12, active30: 6, active7: 3 },
+    { country: 'AR', registered: 30, played: 9, active30: 4, active7: 2 },
+  ]);
+  expect(m.visitorCountries).toEqual([{ country: 'BR', visitors: 3 }, { country: 'TR', visitors: 2 }]);
   expect(m.active.last24Hours).toBe(p.actives.dau);
   expect(w).toMatchObject({ engine: 'clickhouse', generatedAt: at });
   expect(await hq.warmPlayers(30)).toBe('skipped');

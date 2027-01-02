@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { d501CategorySchema, textIn, type D501Category, type D501Locale } from '../../../darts501/darts501.content.js';
-import { D501, entriesOf, finishes, outs, readDart, type Board, type DartVerdict } from '../../../darts501/darts501.rules.js';
+import { ambiguousChoices, D501, entriesOf, finishes, outs, readDart, type AmbiguousReason, type Board, type DartVerdict } from '../../../darts501/darts501.rules.js';
 import { shownName } from '../../../tenable/tenable.names.js';
 import type { RoomEngineStanding, RoomEngineState, RoomSeatChange } from '../../room.engine.js';
 
@@ -48,7 +48,7 @@ export type Darts501Command = z.infer<typeof darts501CommandSchema>;
 export type Phase = 'intro' | 'turn' | 'legEnd' | 'over' | 'cancelled';
 /** One dart of the current leg; `e` is null for a turn that ran out, `x` null for a miss. */
 export interface StoredDart { n: number; seat: number; e: string | null; t: string; v: DartVerdict; x: number | null; b: number; a: number }
-export interface Feedback extends StoredDart { epoch: number; attempt: number }
+export interface Feedback extends StoredDart { epoch: number; attempt: number; r?: AmbiguousReason }
 
 export interface Darts501State extends RoomEngineState {
   phase: Phase;
@@ -293,7 +293,10 @@ export function applyCommand(s: Darts501State, content: Darts501Content, seat: n
   const read = readDart(boardOf(content, s.leg), usedOf(s), s.remaining[seat], text, command.pick ?? null, s.pro);
   if (read.free) {
     // Free: the turn and its deadline stay; only the attempt moves on (and a free answer is not a dart: idle stays).
-    const last: Feedback = { n: s.thrown.length, seat, e: read.eid, t: text, v: read.verdict, x: null, b: s.remaining[seat], a: s.remaining[seat], epoch: s.epoch, attempt: command.attempt };
+    const last: Feedback = {
+      n: s.thrown.length, seat, e: read.eid, t: text, v: read.verdict, x: null, b: s.remaining[seat], a: s.remaining[seat],
+      epoch: s.epoch, attempt: command.attempt, ...(read.reason ? { r: read.reason } : {}),
+    };
     return { state: { ...s, attempts: s.attempts + 1, last } };
   }
   const idle = s.idle.map((n, i) => (i === seat ? 0 : n));
@@ -333,6 +336,9 @@ export function viewOf(s: Darts501State, content: Darts501Content, seat: number,
   const missed = atLegEnd && s.remaining[seat] > 0
     ? finishes(board.directory, entriesOf(category), used, s.remaining[seat], MISSED_SHOWN, s.pro).map((f) => ({ name: nameOf(f.eid) ?? '?', value: f.value }))
     : [];
+  const lastChoices = s.last && s.last.v === 'ambiguous' && s.last.r === 'board_surname' && s.last.seat === seat && s.phase === 'turn' && s.turn === seat
+    ? ambiguousChoices(board, s.last.t, locale)
+    : [];
   return {
     phase: s.phase === 'cancelled' ? 'over' : s.phase,
     leg,
@@ -348,7 +354,12 @@ export function viewOf(s: Darts501State, content: Darts501Content, seat: number,
     attempt: s.attempts,
     mySeat: seat,
     darts: s.thrown.map(toDart),
-    last: s.last && { ...toDart(s.last), epoch: s.last.epoch, attempt: s.last.attempt },
+    last: s.last && {
+      ...toDart(s.last),
+      epoch: s.last.epoch,
+      attempt: s.last.attempt,
+      ...(lastChoices.length > 0 ? { choices: lastChoices } : {}),
+    },
     finishing: s.finishing,
     outs: s.phase === 'turn' ? outs(board.directory, entriesOf(category), used, s.remaining[s.turn], s.pro) : null,
     legEnd: atLegEnd && s.legEnd ? { ...s.legEnd, missed } : null,

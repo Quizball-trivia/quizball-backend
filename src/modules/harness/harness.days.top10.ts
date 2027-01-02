@@ -2,13 +2,14 @@ import { randomInt } from 'node:crypto';
 import { z } from 'zod';
 import { logger } from '../../core/logger.js';
 import type { sql } from '../../db/index.js';
+import { brokenNote, brokenTexts } from '../questions/broken-words.js';
 import { ENTITY_KINDS, TENABLE_MATCHER_VERSION, type Directory, type EntityKind } from '../tenable/tenable.identify.js';
 import { listProblems, tenableListSchema, tenDifferent, TENABLE_LOCALES, type TenableList } from '../tenable/tenable.content.js';
 import { tenableDirectories } from '../tenable/tenable.directories.js';
 import { contentHash, OVERLAP_ENTITIES, TENABLE_CONTENT_LOCK } from '../tenable/tenable.seed.js';
 import { tenableCalendar } from '../tenable-daily/tenable-daily.days.js';
 import { PLACES, type Leans, type Place, type Unfit } from './harness.wishes.days.js';
-import { daysApart, pacer, seeded, type DayMaker, type JudgedItem, type Kept, type MadeDay } from './harness.days.facts.js';
+import { daysApart, pacer, seeded, type DayMaker, type Held, type JudgedItem, type Kept, type MadeDay } from './harness.days.facts.js';
 
 // Football Top 10 days, made by HQ. A day is one hidden list of ten. The lists wait in harness.top_lists: a script works
 // them out from our match records (never a list whose tenth and eleventh are level) and an AI editor reads each one.
@@ -29,11 +30,15 @@ export interface TopList { key: string; family: string; about: string[]; list: P
 export interface NearList { day: string; kind: EntityKind; tier: Level; family: string | null; about: string[]; eids: string[] }
 
 /** What a waiting list holds: everything of a stored one except what is only known on the day it is used, in every language. */
-export const topListSchema = tenableListSchema.innerType().omit({ id: true, release: true, matcher: true, topicKey: true }).superRefine((list, ctx) => {
+export const waitingListSchema = tenableListSchema.innerType().omit({ id: true, release: true, matcher: true, topicKey: true }).superRefine((list, ctx) => {
   for (const [name, text] of [['title', list.title], ['note', list.note]] as const) {
     if (text) for (const locale of TENABLE_LOCALES) if (!text[locale]) ctx.addIssue({ code: 'custom', message: `no ${locale}`, path: [name] });
   }
   tenDifferent(list, ctx);
+});
+/** One that may go in: without a broken word. Whoever takes a list out reads it as it is. */
+export const topListSchema = waitingListSchema.superRefine((list, ctx) => {
+  for (const { path, words } of brokenTexts({ title: list.title, note: list.note })) ctx.addIssue({ code: 'custom', message: brokenNote(words), path: [path] });
 });
 
 /** Another list with this many of the same names, ever, is nearly the same list. */
@@ -158,6 +163,13 @@ const waitingLists = (tx: Db, keys?: readonly string[]) => tx<Array<{ key: strin
    WHERE off_at IS NULL AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'tenable' AND m.shelf = 'waiting' AND m.item_id = l.topic_key AND m.mark = 'bad')
      ${keys ? tx`AND topic_key = ANY(${tx.array([...keys])}::text[])` : tx``} ORDER BY topic_key`;
 
+/** How many lists about a country no day and no room ever had. */
+export async function freeAbout(tx: Db, place: Place, avoid: ReadonlySet<string>): Promise<number> {
+  const lists = (await waitingLists(tx)).flatMap((r) => { const p = listRow.safeParse(r); return p.success ? [p.data as TopList] : []; });
+  const stands = standingOf(await usedLists(tx));
+  return lists.filter((o) => isAboutPlace(o, place) && !avoid.has(o.key) && stands(o.key, eidsOf(o.list)) === 'free').length;
+}
+
 /** The days whose list may not be stored any more: corrected, taken out or called bad since, or given away by a room list loaded since. */
 export async function spoiltDays(tx: Db, rows: readonly MadeDay[]): Promise<Set<string>> {
   const made = rows.map((r) => ({ row: r, list: tenableListSchema.parse(r.content) }));
@@ -167,6 +179,25 @@ export async function spoiltDays(tx: Db, rows: readonly MadeDay[]): Promise<Set<
     const o = now.get(list.topicKey);
     return !o || contentHash(list) !== topDay(row.day, list.release, o).contentVersion || stands(o.key, eidsOf(list)) !== 'free';
   }).map((m) => m.row.day));
+}
+
+/** Stored lists that were corrected, taken out or called bad since. Of one HQ does not have, such as those from the first files, nothing can be said. */
+async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>): Promise<Held> {
+  const made = rows.map((r) => ({ day: r.day, list: tenableListSchema.parse(r.content) }));
+  const now = new Map((await tx<Array<{ key: string; family: string; about: string[]; list: unknown; off: boolean; bad: boolean }>>`
+    SELECT topic_key AS key, family, about, list, off_at IS NOT NULL AS off,
+           EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'tenable' AND m.shelf = 'waiting' AND m.item_id = l.topic_key AND m.mark = 'bad') AS bad
+      FROM harness.top_lists l WHERE topic_key = ANY(${tx.array(made.map((m) => m.list.topicKey))}::text[])`).map((r) => [r.key, r]));
+  /** The ten and their numbers, in their order: a better wording is no mistake. */
+  const ten = (list: Pick<TenableList, 'slots'>) => JSON.stringify(list.slots.map((s) => [s.eid, s.figure.value, s.figure.unit, [...(s.also ?? [])].sort()]));
+  const wrong = new Map(made.flatMap(({ day, list }) => {
+    const r = now.get(list.topicKey);
+    if (!r) return [];
+    const p = listRow.safeParse(r);
+    const wrong = [...(r.off ? ['Its list was taken out'] : []), ...(r.bad ? ['Its list was called bad by the team'] : []), ...(!p.success ? ['Its list in HQ can no longer be read'] : ten(p.data.list) !== ten(list) ? ['Its list was corrected since: other names or numbers'] : [])];
+    return wrong.length ? [[day, wrong] as const] : [];
+  }));
+  return { wrong, unseen: made.filter((m) => !now.has(m.list.topicKey)).length };
 }
 
 /** The stored lists from a month before one day to a month after another. */
@@ -227,20 +258,23 @@ function climb(days: readonly string[], lists: readonly NearList[], random: () =
   return new Map([...at].flatMap(([day, l]) => (l === from.get(day) ? [] : [[day, l.day] as const])));
 }
 
-/** Pure: how badly two stored lists would sit if they changed places. */
+/** Pure: how badly two stored lists would sit if they changed places, or one of them where none is. */
 export function swapClash(lists: readonly NearList[]): Unfit {
   const at = new Map(lists.map((l) => [l.day, l]));
   return (from, to) => {
-    const pair = [{ ...at.get(from)!, day: to }, { ...at.get(to)!, day: from }];
+    const pair = [[from, to], [to, from]].flatMap(([day, there]) => { const l = at.get(day!); return l ? [{ ...l, day: there! }] : []; });
     const after = [...lists.filter((l) => l.day !== from && l.day !== to), ...pair];
     return pair.reduce((bad, l) => bad + clashOf(l, after), 0);
   };
 }
 
-export async function topRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map(), leans: Leans = new Map()): Promise<MadeDay[]> {
+export async function topRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map(), leans: Leans = new Map(), only?: (day: string, o: TopList) => boolean): Promise<MadeDay[]> {
   const stored = await waitingLists(tx);
   const all = stored.flatMap((r) => { const p = listRow.safeParse(r); return p.success ? [p.data as TopList] : []; });
-  if (all.length < stored.length) logger.warn({ unreadable: stored.length - all.length }, 'Top 10 lists that cannot be read are left out');
+  if (all.length < stored.length) {
+    const why = stored.flatMap((r) => (listRow.safeParse(r).error?.issues ?? []).slice(0, 1).map((i) => `${r.key}: ${i.path.join('.')} ${i.message}`));
+    logger.warn({ unreadable: why.slice(0, 20), count: stored.length - all.length }, 'Top 10 lists that cannot be read are left out');
+  }
   const used = await usedLists(tx);
   const near = await listsAround(tx, days[0]!, days[days.length - 1]!);
   const turn = pacer();
@@ -252,14 +286,14 @@ export async function topRows(tx: Db, days: readonly string[], _today: string, s
   const out: MadeDay[] = [];
   const unreadable: string[] = [];
   // A list the judge liked, on a day that was put together again for another reason, stays on its day and is not read twice.
-  const liked = new Map(days.flatMap((day) => { const o = free.find((f) => kept.get(day)?.keys.has(f.key)); return o ? [[day, o] as const] : []; }));
+  const liked = new Map(days.flatMap((day) => { const o = free.find((f) => kept.get(day)?.keys.has(f.key) && (!only || only(day, f))); return o ? [[day, o] as const] : []; }));
   const held = new Set(liked.values());
   // The days before it are chosen with it in view.
   for (const [day, o] of liked) around.push(nearOf(day, o));
   for (const day of days) {
     while (free.length) {
       const mine = liked.get(day);
-      const o = mine && free.includes(mine) ? mine : pickList(day, forPlace(free.filter((f) => !held.has(f)), leans.get(day)), around, seedOf());
+      const o = mine && free.includes(mine) ? mine : pickList(day, forPlace(free.filter((f) => !held.has(f) && (!only || only(day, f))), leans.get(day)), around, seedOf());
       if (!o) break;
       free = free.filter((f) => f !== o);
       const by = release.get(o.list.kind);
@@ -300,7 +334,7 @@ async function topItems(tx: Db, rows: ReadonlyArray<{ content: object }>): Promi
 }
 
 export const TOP_TEN: DayMaker = {
-  label: 'Top 10', table: 'tenable_days', column: 'list', ahead: 30, calendar: tenableCalendar, lock: TENABLE_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'tenable' }, rows: topRows, items: topItems, spoilt: spoiltDays,
+  label: 'Top 10', table: 'tenable_days', column: 'list', ahead: 30, calendar: tenableCalendar, lock: TENABLE_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'tenable' }, rows: topRows, items: topItems, spoilt: spoiltDays, wrongNow,
   // The same line the seed script writes: no later list may have this topic, and no room list may share its names.
   stored: async (tx, row) => {
     const list = row.content as TenableList;

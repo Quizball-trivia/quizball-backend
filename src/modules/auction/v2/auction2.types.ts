@@ -1,5 +1,6 @@
 import type { Auction2ManagerCard } from './auction2.managers.js';
 import type {
+  AuctionTactic,
   AuctionFootballer,
   AuctionPlayer,
   FormationName,
@@ -36,6 +37,27 @@ export interface Auction2Penalty {
 /** What a lot is for: a line of the squad, or the manager. */
 export type Auction2LotPosition = PositionGroup | 'MGR';
 
+export type Auction2DealRegion = 'europe' | 'south_america' | 'north_america' | 'africa' | 'asia' | 'oceania';
+
+/** One very general thing about the mystery player; the client words it. */
+export type Auction2DealClue =
+  | { kind: 'region'; value: Auction2DealRegion }
+  /** The decade he was born in: 1980. */
+  | { kind: 'born'; value: number }
+  | { kind: 'position'; value: import('./auction2.positions.js').Auction2Position }
+  | { kind: 'career'; value: 'playing' | 'retired' };
+
+export type Auction2DealPick = 'named' | 'mystery';
+
+/** The two cards the last manager of a line chooses between (auction2.last-deal.ts). */
+export interface Auction2LastDeal {
+  seatId: string;
+  named: { footballer: AuctionFootballer; price: number };
+  /** Who he is never leaves the server while the lot is open. */
+  mystery: { footballer: AuctionFootballer; price: number; clues: Auction2DealClue[] };
+  pick?: Auction2DealPick;
+}
+
 export interface Auction2LotState {
   lotId: string;
   lotIndex: number;
@@ -60,6 +82,8 @@ export interface Auction2LotState {
   silentFrom?: string;
   /** The number each manager has written, by seat (0: he wants no part of it). Never leaves the server while the lot is open. */
   sealed?: Record<string, { amount: number; at: string }>;
+  /** The last deal: one manager left in the line, choosing between two cards. `footballer` is the one he sees until he has chosen. */
+  deal?: Auction2LastDeal;
   resolution: Auction2LotResolution | null;
   winnerSeatId: string | null;
   winningBid: number;
@@ -90,10 +114,12 @@ export interface Auction2Goal {
   ownGoal?: boolean;
   deflected?: boolean;
   style?: Auction2GoalStyle;
+  /** Chance engine only: his side's tactic had the better of the other's, and this goal is what it is played for. */
+  tactic?: Exclude<AuctionTactic, 'manager'>;
 }
 
-/** What made a goal special, or scrappy. Spectacular ones need a good player. */
-export type Auction2GoalStyle = 'bicycle' | 'solo' | 'chip' | 'screamer' | 'header' | 'keeper_error' | 'scramble';
+/** What made a goal special, or scrappy. Spectacular ones need a good midfielder or forward. */
+export type Auction2GoalStyle = 'bicycle' | 'solo' | 'chip' | 'screamer' | 'volley' | 'curler' | 'panenka' | 'top_corner' | 'header' | 'keeper_error' | 'scramble';
 
 /** A sending-off: decided before the score, which it weakens. */
 export interface Auction2RedCard {
@@ -126,6 +152,11 @@ export interface Auction2MatchEvent {
   keeperUp?: boolean;
   /** Where a goal or a chance came from. */
   how?: 'open_play' | 'penalty' | 'free_kick' | 'corner' | 'long_shot';
+  /** Chance engine only: what kind of open-play chance it was, and the flank it came down (none: the middle). */
+  kind?: 'through_ball' | 'box' | 'cutback' | 'cross';
+  channel?: 'left' | 'right';
+  /** A goal the side's tactic made: see Auction2Goal. */
+  tactic?: Exclude<AuctionTactic, 'manager'>;
   playerId: string | null;
   playerName: string;
   /** The assist for a goal; the goalkeeper for a save. */
@@ -217,6 +248,8 @@ export interface Auction2Fixture {
   /** Shootout score, knockout games only (semi-finals and the final), when the 90 minutes ended level. */
   penalties: { home: number; away: number } | null;
   winnerSeatId: string | null;
+  /** What each side played in this match. Only on a match that is told in full. */
+  tactics?: { home: AuctionTactic; away: AuctionTactic };
   /** The match as it unfolded: chances, corners, cards and the goals, in order. */
   events?: Auction2MatchEvent[];
   stats?: { home: Auction2MatchStats; away: Auction2MatchStats };
@@ -229,6 +262,14 @@ export interface Auction2Fixture {
   manOfTheMatchId?: string | null;
   /** Final only, when it went to penalties: every kick in order. */
   shootout?: Auction2ShootoutKick[];
+  /** A match with a half-time break: the score and the numbers when it was reached. */
+  atBreak?: { home: number; away: number; stats: { home: Auction2MatchStats; away: Auction2MatchStats } };
+  /** What each side played after the break, once the managers have chosen and the second half has been played. */
+  secondHalfTactics?: { home: AuctionTactic; away: AuctionTactic };
+  /** Sent out while the second half has still to be decided: only the first is told here. */
+  firstHalfOnly?: true;
+  /** What its first half was played from. Never leaves the server. */
+  seed?: string;
 }
 
 export interface Auction2TableRow {
@@ -294,6 +335,21 @@ export interface Auction2MatchCategory {
   drawnFrom?: string[];
 }
 
+/**
+ * The table settles its pack: one pack more than managers, each manager blocks one in his turn, the one left is played.
+ * Over once there is a block for every place in `order`; it stays in the state, so the table can be shown who blocked what.
+ */
+export interface Auction2PackDraft {
+  /** `managers`: the pack has a manager for every seat (never sent out). */
+  packs: { id: string; slug: string; title: Record<string, string>; managers: boolean }[];
+  /** Seat ids in the order they block. */
+  order: string[];
+  bans: { seatId: string; slug: string }[];
+  /** The clock of the turn now being played. */
+  turnStartsAt: string;
+  turnEndsAt: string;
+}
+
 export interface Auction2MatchState {
   matchId: string;
   version: number;
@@ -304,6 +360,8 @@ export interface Auction2MatchState {
   rated?: true;
   /** The category every lot of this match is drawn from. */
   category?: Auction2MatchCategory | null;
+  /** Ranked: how the table settled its pack. While it is open `category` is only a stand-in. Absent: a pack chosen by the host, or drawn. */
+  packDraft?: Auction2PackDraft;
   /**
    * Cards the people at this table were dealt in their last matches (`dealKeyOf`), written down when the match was
    * made: its deck is dealt around them, the same way every time the pool is rebuilt. Absent: nothing to deal around.
@@ -349,6 +407,10 @@ export interface Auction2MatchState {
    * were drawn for and how far into each (a share of its signings); `held`: those that have been.
    */
   silent?: { plan: { line: PositionGroup; at: number }[]; held: { line: PositionGroup; lotIndex: number }[] };
+  /** The last manager of a line chooses between two cards. Absent (matches from before it): he is handed whoever comes up. */
+  lastDeal?: true;
+  /** The league and the final are played chance by chance (auction2.match-engine.ts). Absent: by the score model of the line averages. */
+  chanceEngine?: true;
   /** A friendly table's host: he sets how fast the league plays. */
   hostUserId?: string;
   tournament: Auction2Tournament | null;

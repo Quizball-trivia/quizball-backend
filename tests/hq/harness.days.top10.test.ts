@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { betterOrder, clash, fromTopic, mostShared, nearOf, pickList, standingOf, topDay, topListSchema, unrest } = await import('../../src/modules/harness/harness.days.top10.js');
-const { TENABLE_LOCALES, tenableListSchema } = await import('../../src/modules/tenable/tenable.content.js');
+const { betterOrder, clash, fromTopic, mostShared, nearOf, pickList, standingOf, topDay, topListSchema, unrest, waitingListSchema } = await import('../../src/modules/harness/harness.days.top10.js');
+const { listRecordProblems, TENABLE_LOCALES, tenableListSchema } = await import('../../src/modules/tenable/tenable.content.js');
 type TopList = Parameters<typeof pickList>[1][number];
 
 const text = (s: string) => Object.fromEntries(TENABLE_LOCALES.map((l) => [l, `${s} (${l})`])) as never;
@@ -23,6 +23,9 @@ describe('Top 10 days', () => {
     expect(topListSchema.safeParse(list).success).toBe(true);
     expect(topListSchema.safeParse({ ...list, title: { ...list.title, ar: undefined } }).success).toBe(false);
     expect(topListSchema.safeParse({ ...list, note: { en: 'Only English' } }).success).toBe(false);
+    expect(topListSchema.safeParse({ ...list, title: { ...list.title, ru: 'Лунaра' } }).success).toBe(false);
+    // An undo only takes it out: it reads the list as it is.
+    expect(waitingListSchema.safeParse({ ...list, title: { ...list.title, ru: 'Лунaра' } }).success).toBe(true);
     expect(topListSchema.safeParse({ ...list, slots: [...list.slots.slice(0, 9), list.slots[0]] }).success).toBe(false);
     // A second name for an answer must not be another answer: the game would refuse to store the day.
     const also = (eid: string) => ({ ...list, slots: [{ ...list.slots[0]!, also: [eid] }, ...list.slots.slice(1)] });
@@ -113,5 +116,42 @@ describe('Top 10 days', () => {
     expect(tenableListSchema.parse(row.content)).toMatchObject({ id: o.key, topicKey: o.key, release: 'release-1' });
     expect(row.number).toBeGreaterThan(100);
     expect(topDay('2027-03-01', 'release-1', o).contentVersion).toBe(row.contentVersion);
+  });
+
+  it('holds every Top 10 slot, figure, order and cutoff against football records', () => {
+    const { list } = listOf({ from: 500 });
+    const records = new Map(list.slots.map((s) => [s.eid, { value: s.figure.value, unit: s.figure.unit }]));
+    // 11th entity sits safely below 10th place (21 goals)
+    records.set('moon:999', { value: 18, unit: 'goals' });
+    expect(listRecordProblems(list, records)).toEqual([]);
+
+    // Joined answers (`also`) sum both entities' recorded figures
+    const joinedRecords = new Map(records);
+    joinedRecords.set(list.slots[0]!.eid, { value: 20, unit: 'goals' });
+    joinedRecords.set('moon:old-name', { value: 10, unit: 'goals' });
+    const joined = { slots: [{ ...list.slots[0]!, also: ['moon:old-name'] }, ...list.slots.slice(1)] };
+    expect(listRecordProblems(joined, joinedRecords)).toEqual([]);
+
+    // Planted wrong figure
+    const wrongFigure = { slots: list.slots.map((s, i) => (i === 2 ? { ...s, figure: { ...s.figure, value: 999 } } : s)) };
+    expect(listRecordProblems(wrongFigure, records)).toEqual([`slot 3 (${list.slots[2]!.eid}): claims 999 goals, records say 28`]);
+
+    // Planted wrong unit
+    const wrongUnit = { slots: list.slots.map((s, i) => (i === 1 ? { ...s, figure: { value: 29, unit: 'caps' as const } } : s)) };
+    expect(listRecordProblems(wrongUnit, records)).toEqual([`slot 2 (${list.slots[1]!.eid}): unit caps does not match record unit goals`]);
+
+    // Planted out-of-order ranking
+    const swapped = { slots: [list.slots[1]!, list.slots[0]!, ...list.slots.slice(2)] };
+    expect(listRecordProblems(swapped, records)).toEqual([`slot 1 (${list.slots[1]!.eid}, 29) ranks below slot 2 (${list.slots[0]!.eid}, 30)`]);
+
+    // Planted phantom entity absent from records
+    const phantom = { slots: list.slots.map((s, i) => (i === 0 ? { ...s, eid: 'moon:ghost' } : s)) };
+    expect(listRecordProblems(phantom, records).some((p) => p.includes('moon:ghost not in our records'))).toBe(true);
+
+    // Planted omitted scorer who beats 10th place, or ties 10th place (ambiguous cutoff)
+    const higherOutside = new Map(records).set('moon:omitted', { value: 25, unit: 'goals' });
+    expect(listRecordProblems(list, higherOutside)).toEqual(['moon:omitted (25 goals) is outside the top 10 but matches or beats 10th place (21)']);
+    const tiedCutoff = new Map(records).set('moon:eleventh', { value: 21, unit: 'goals' });
+    expect(listRecordProblems(list, tiedCutoff)).toEqual(['moon:eleventh (21 goals) is outside the top 10 but matches or beats 10th place (21)']);
   });
 });

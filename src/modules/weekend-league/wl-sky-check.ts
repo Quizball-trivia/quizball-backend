@@ -5,6 +5,7 @@
  *
  * Every player shares one clock, so it cannot be stopped for one of them. Instead an answer counts from the moment it
  * was sent, and the question is not closed while an answer sent in time is still being checked (WL_SKY_LATE_MS at most).
+ * What only a web search can settle is put in a list instead, and its points come later (wl-sky-late.ts).
  */
 
 import { randomUUID } from 'node:crypto';
@@ -12,7 +13,7 @@ import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { checksEnabled, recall, search } from '../open-answers/open-answers.check.js';
 import type { CheckStep } from '../open-answers/open-answers.budget.js';
-import { coversAll, judge, outranks, type JudgeDeps, type JudgementStore, type StoredJudgement } from '../sky-shot/sky-shot.judge.js';
+import { coversAll, judgeNow, NOW_WAIT_MS, outranks, type JudgeDeps, type JudgementStore, type StoredJudgement } from '../sky-shot/sky-shot.judge.js';
 import { answerKey, buildMatcher, type Matcher } from '../sky-shot/sky-shot.match.js';
 import { ANSWER_KINDS, type AnswerKind, type SkyShotPrompt, type Verdict } from '../sky-shot/sky-shot.rules.js';
 import { wlRedis } from './wl-redis.js';
@@ -125,7 +126,31 @@ async function takeShowCheck(step: CheckStep): Promise<boolean> {
   return Number(used) <= cap;
 }
 
-const live: JudgeDeps = { store: showJudgements, recall, search, enabled: checksEnabled, take: takeShowCheck };
+export const showJudge: JudgeDeps = { store: showJudgements, recall, search, enabled: checksEnabled, take: takeShowCheck };
+
+/** An answer that waits for its background check. Counted from when it was sent, like any other. */
+export interface WlSkyClaim {
+  attemptId: string; questionId: string; userId: string; typed: string; elapsedMs: number;
+  /** Not settled by then (Redis time): it stays unconfirmed, and nothing waits for it any longer. */
+  until: number;
+}
+/** The show waits this long past a question's deadline for its background checks, and only before a cut or the final result. */
+export const WL_SKY_CLAIM_MS = 20_000;
+/** And this much longer while settled answers are still being handed out (each pass takes them out of the list). */
+export const WL_SKY_HAND_OUT_MS = 10_000;
+const claimsKey = (tournamentId: string) => `wl:${tournamentId}:skylate`;
+const claimField = (c: WlSkyClaim) => `${c.attemptId}|${c.userId}|${answerKey(c.typed).slice(0, 120)}`;
+
+/** Puts an answer in line. The same one sent again keeps the moment it was first sent. */
+export async function wlSkyClaim(tournamentId: string, claim: WlSkyClaim): Promise<void> {
+  await wlRedis().multi().hSetNX(claimsKey(tournamentId), claimField(claim), JSON.stringify(claim)).expire(claimsKey(tournamentId), TTL_SECONDS).exec();
+}
+export async function wlSkyClaims(tournamentId: string): Promise<WlSkyClaim[]> {
+  return Object.values(await wlRedis().hGetAll(claimsKey(tournamentId))).map((raw) => JSON.parse(raw) as WlSkyClaim);
+}
+export async function wlSkyClaimDone(tournamentId: string, claim: WlSkyClaim): Promise<void> {
+  await wlRedis().hDel(claimsKey(tournamentId), claimField(claim));
+}
 
 const pendingKey = (tournamentId: string, attemptId: string) => `wl:${tournamentId}:a:${attemptId}:skychecks`;
 const closedKey = (tournamentId: string, attemptId: string) => `wl:${tournamentId}:a:${attemptId}:closed`;
@@ -164,10 +189,10 @@ const RESEND_POLL_MS = 200;
 const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
 /**
- * `off`: no answers are checked here (no model key), the list alone decides. `unsure`: nobody could tell, or nobody
+ * `later`: only a search can tell, or the model was too slow: checked in the background. `off`: no answers are checked now, so only a typo of a listed answer counts. `unsure`: nobody could tell, or nobody
  * answered in time. `spent`: the same, but this player's checks for the question are used up. `busy`: another answer of this player is still being checked. `closed`: the question is over.
  */
-export type WlSkyChecked = Verdict | 'unsure' | 'spent' | 'off' | 'busy' | 'closed';
+export type WlSkyChecked = Verdict | 'later' | 'unsure' | 'spent' | 'off' | 'busy' | 'closed';
 
 /** Whether another answer of this player is with the judge: the one sent first decides, a later one must wait. */
 export async function wlSkyCheckRunning(tournamentId: string, attemptId: string, userId: string): Promise<boolean> {
@@ -183,7 +208,7 @@ export async function wlSkyCheck<T>(
   input: { tournamentId: string; attemptId: string; userId: string; typed: string; now: number; deadline: number },
   question: WlSkyQuestion,
   settle: (checked: WlSkyChecked) => Promise<T>,
-  deps: JudgeDeps = live,
+  deps: JudgeDeps = showJudge,
 ): Promise<T> {
   if (!deps.enabled()) return settle('off');
   const redis = wlRedis();
@@ -194,7 +219,7 @@ export async function wlSkyCheck<T>(
   const out = `${own}:out:${guess}`;
   const token = randomUUID();
   const mine = `${token}|${guess}`;
-  const waitMs = Math.max(0, Math.min(config.ANSWER_CHECK_WAIT_MS, input.deadline + WL_SKY_LATE_MS - input.now));
+  const waitMs = Math.max(0, Math.min(config.ANSWER_CHECK_WAIT_MS, NOW_WAIT_MS, input.deadline + WL_SKY_LATE_MS - input.now));
   const holdMs = waitMs + HOLD_MARGIN_MS;
 
   const began = await redis.eval(SKY_BEGIN_SCRIPT, {
@@ -219,19 +244,21 @@ export async function wlSkyCheck<T>(
     // The whole check ends inside the hold, whatever it is waiting for (the model has its own, shorter, limit).
     const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), waitMs + HOLD_MARGIN_MS / 2); });
     let spent = false;
+    let counted = false;
     const checked = (async () => {
       const asked = Number(await redis.get(askedKey) ?? 0);
       spent = asked >= CHECKS_PER_QUESTION;
-      return judge(question.prompt, question.matcher, input.typed, {
+      return judgeNow(question.prompt, question.matcher, input.typed, {
         pool: 'ranked',
         waitMs: spent ? 0 : waitMs,
-        admitted: () => { void redis.multi().incr(askedKey).expire(askedKey, TTL_SECONDS).exec().catch(() => undefined); },
+        // Called again when the model is too slow: still one check.
+        admitted: () => { if (counted) return; counted = true; void redis.multi().incr(askedKey).expire(askedKey, TTL_SECONDS).exec().catch(() => undefined); },
       }, deps);
     })().catch((error: unknown) => {
       logger.warn({ err: error, attemptId: input.attemptId }, 'WL show: answer check failed');
       return null;
     });
-    result = await settle((await Promise.race([checked, late])) ?? (spent ? 'spent' : 'unsure'));
+    result = await settle((await Promise.race([checked, late])) ?? (!deps.enabled() ? 'off' : spent ? 'spent' : 'unsure'));
     return result;
   } finally {
     clearTimeout(timer);

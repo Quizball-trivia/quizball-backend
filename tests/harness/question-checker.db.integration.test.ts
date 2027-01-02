@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import postgres from 'postgres';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
@@ -10,10 +10,14 @@ import '../setup.js';
  */
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
 vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
+vi.mock('../../src/modules/hq/hq.service.js', () => ({ hqService: { actingMember: async () => ({ kind: 'human', status: 'active', id: 'milo-qc', name: 'Milo' }) } }));
 const url = process.env.QUESTION_CHECKER_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 4, onnotice: () => undefined });
-const { questionChecker, takeOffDoubted, nightOf, nightsOf, stateOf, twoWay } = await import('../../src/modules/harness/harness.question-checker.js');
+const { REPORTED, questionChecker, takeOffDoubted, nightOf, nightsOf, stateOf, twoWay } = await import('../../src/modules/harness/harness.question-checker.js');
+const { contentMarks, setMarkBodySchema } = await import('../../src/modules/harness/harness.marks.js');
+const { gptSample } = await import('../../src/modules/harness/harness.gpt-sample.js');
+const { gptGap } = await import('../../src/modules/harness/harness.gpt-gap.js');
 const { contentHash, loadable } = await import('../../src/modules/room/content-checks.js');
 const { closedQuestion, copyVersion, proposal } = await import('../../src/modules/harness/harness.question-repairs.js');
 
@@ -78,7 +82,7 @@ describe('a statement, and what a repairer hands in', () => {
   });
   it('takes only a whole new wording in every language', () => {
     const W: Record<string, string> = { ka: 'მთვარე', ru: 'луна', el: 'φεγγάρι', ar: 'قمر' };
-    const T = (en: string) => Object.fromEntries(LANGS.map((l) => [l, l === 'en' ? en : `${W[l] ?? l} ${en}`]));
+    const T = (en: string) => Object.fromEntries(LANGS.map((l) => [l, l === 'en' ? en : W[l] ? `${W[l]} “${en}”` : `${l} ${en}`]));
     const before = { prompt: T('Who won?'), options: OPTIONS.map(T), correctIndex: 1 };
     const fixed = { id: 'q', action: 'fixed' as const, question: T('Who won in 2041?'), options: before.options, answer: 'B', note: 'n' };
     expect(proposal(before, fixed)).toEqual({ ...before, prompt: fixed.question });
@@ -101,8 +105,8 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
   let codexModel = 'gpt-6.3-astra';
   afterAll(async () => { await db.sql?.end(); });
   const ids: string[] = [];
-  const add = async (n: number, over: { type?: string; image?: boolean; rights?: number[] } = {}) => {
-    const id = randomUUID();
+  const add = async (n: number, over: { type?: string; image?: boolean; rights?: number[]; id?: string } = {}) => {
+    const id = over.id ?? randomUUID();
     const options = over.type === 'true_false' ? ['True', 'False'] : OPTIONS;
     await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt, created_at) VALUES (${id}::uuid, ${CAT}::uuid, ${over.type ?? 'mcq_single'}, 'easy', 'published', ${db.sql.json(L(`Which moon club won invented cup ${n}?`))}, now() - make_interval(hours => ${n}))`;
     await db.sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}::uuid, ${db.sql.json({ type: over.type ?? 'mcq_single', options: options.map((en, i) => ({ id: String(i), text: L(en), is_correct: (over.rights ?? [1]).includes(i) })), ...(over.image ? { image: { url: 'x' } } : {}) })})`;
@@ -111,7 +115,9 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
   beforeEach(async () => {
     await db.sql`DELETE FROM harness.content_rounds`; await db.sql`DELETE FROM content_checks WHERE game = 'bank'`; await db.sql`DELETE FROM harness.question_check_tests`;
     await db.sql`DELETE FROM campaign_quizzes WHERE slug = 'moon-league'`; await db.sql`DELETE FROM partner_content_pool`; await db.sql`DELETE FROM room_pool WHERE game = 'zone_match'`;
-    await db.sql`UPDATE questions SET status = 'archived' WHERE status = 'published'`; await db.sql`DELETE FROM questions WHERE category_id = ${CAT}::uuid OR category_id IN (SELECT id FROM categories WHERE slug = 'mars-league-qc')`;
+    // (The migrations themselves bring the questions of a few quiz pages.)
+    await db.sql.begin(async (tx) => { await tx`SELECT set_config('quizball.campaign_quiz_write', 'on', true)`; await tx`UPDATE questions SET status = 'archived' WHERE status = 'published'`; });
+    await db.sql`DELETE FROM questions WHERE category_id = ${CAT}::uuid OR category_id IN (SELECT id FROM categories WHERE slug = 'mars-league-qc')`;
     await db.sql`INSERT INTO categories (id, slug, name) VALUES (${CAT}::uuid, 'moon-league-check', ${db.sql.json(L('Moon League'))}) ON CONFLICT (id) DO NOTHING`;
     ids.length = 0;
     for (let n = 0; n < 12; n += 1) ids.push(await add(n));
@@ -136,7 +142,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
         return { id: q.id, answer: 'ABCD'[said?.wrong ? (right + 1) % a.order.length : right], value: null, verdict: said?.verdict ?? 'ok', how: 'web', note: said?.note ?? null, url: 'https://stats.moonleague.org/proof', translations: [] };
       });
       const model = job.input.checker === 'codex' ? codexModel : 'claude-opus-5-5';
-      const [run] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status, started_at) SELECT id, agent_slug, 'test', ${model}, 't', 't', 'succeeded', clock_timestamp() FROM harness.jobs WHERE id = ${job.id}::uuid RETURNING id`;
+      const [run] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status, started_at) SELECT id, agent_slug, ${model.startsWith('claude-') ? 'claude' : 'codex'}, ${model}, 't', 't', 'succeeded', clock_timestamp() FROM harness.jobs WHERE id = ${job.id}::uuid RETURNING id`;
       const [{ ok }] = await db.sql<Array<{ ok: boolean }>>`SELECT harness.content_check_done(${job.id}::uuid, (SELECT lease_token FROM harness.jobs WHERE id = ${job.id}::uuid), ${run!.id}::uuid, ${db.sql.json(items)}) AS ok`;
       expect(ok).toBe(true);
       await db.sql`UPDATE harness.jobs SET status = 'done', finished_at = now(), lease_owner = NULL, lease_token = NULL, lease_until = NULL WHERE id = ${job.id}::uuid`;
@@ -169,6 +175,69 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect(await statusOf(ids[0]!)).toBe('published');
   });
 
+  it('gives GPT one in twenty of what a second Claude read, first, once its account has room, and counts them', async () => {
+    let id = randomUUID();
+    while (parseInt(createHash('md5').update(id).digest('hex').slice(0, 6), 16) % 20 !== 0) id = randomUUID();
+    await add(500, { id });
+    await db.sql`UPDATE harness.accounts SET windows = '{}'::jsonb WHERE provider = 'codex'`;
+    const answers = async () => { await questionChecker.runDue(MIDNIGHT); await answer(); await questionChecker.runDue(MIDNIGHT); };
+    codexModel = 'claude-sonnet-5-5';
+    try { await answers(); } finally { codexModel = 'gpt-6.3-astra'; }
+    const before = await gptGap(db.sql);
+    expect(before.instead).toBeGreaterThanOrEqual(13);
+    expect(before.oneMaker).toBeGreaterThanOrEqual(1);
+    const week = (over: object) => db.sql`UPDATE harness.accounts SET status = 'active', reserved_for_people = false, blocked_until = NULL, windows = ${db.sql.json({ seven_day: { status: 'allowed', utilization: 0.2, resets_at: new Date(Date.now() + 9e7).toISOString(), seen_at: new Date().toISOString(), waits: [], ...over } })} WHERE provider = 'codex'`;
+    for (const no of [{ waits: ['stored'] }, { waits: undefined }, { seen_at: new Date(Date.now() - 7.2e6).toISOString() }]) {
+      await week(no);
+      expect(await gptSample(db.sql, 'bank')).toEqual([]);
+    }
+    await week({});
+    // train-5a OFF parity: with hurt.auto OFF, gptSample returns [] (no priority changes).
+    await db.sql`UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'hurt.auto'`;
+    expect(await gptSample(db.sql, 'bank')).toEqual([]);
+    await db.sql`UPDATE harness.policies SET value = 'true'::jsonb WHERE key = 'hurt.auto'`;
+    expect(await gptSample(db.sql, 'bank')).toContain(id);
+    // Asked again the moment it has room, however many new ones wait.
+    await db.sql`UPDATE harness.content_rounds SET created_at = created_at - interval '1 day', finished_at = finished_at - interval '1 day'`;
+    await db.sql`UPDATE harness.question_watch SET doubts = 0`;
+    for (let n = 0; n < 30; n += 1) await add(600 + n);
+    await questionChecker.runDue(MIDNIGHT);
+    expect((await round())!.asked.find((a) => a.id === id)).toMatchObject({ again: true });
+    await answer((checker, q) => (q.id === id && checker === 'codex' ? { wrong: true } : undefined));
+    await questionChecker.runDue(MIDNIGHT);
+    // GPT alone objects: a doubt, and the question stays.
+    expect([await statusOf(id), (await db.sql<Array<{ doubts: number }>>`SELECT doubts FROM harness.question_watch WHERE question_id = ${id}::uuid`)[0]!.doubts]).toEqual(['published', 1]);
+    // What GPT read again was still read by a second Claude first. GPT's own round counts as a check, not as one without a second maker.
+    const again = (await db.sql`SELECT 1 FROM harness.content_rounds, jsonb_array_elements(asked) a WHERE status = 'done' AND a ? 'again'`).length;
+    const after = { instead: before.instead, again, objected: 1, checks: before.checks + 1, oneMaker: before.oneMaker };
+    expect(await gptGap(db.sql)).toEqual(after);
+    // An ordinary check later writes over GPT's word on the question; what GPT said that day stays counted.
+    await db.sql`UPDATE content_checks SET verdict = 'ok', model = 'claude-sonnet-5-5', checked_at = now() WHERE item_id = ${id} AND checker = 'codex'`;
+    expect(await gptGap(db.sql)).toEqual(after);
+    // A run can name a Claude without its maker.
+    await db.sql`UPDATE harness.content_round_answers SET model = 'sonnet-5-5' WHERE checker = 'codex' AND model LIKE 'claude-%'`;
+    expect(await gptGap(db.sql)).toEqual(after);
+    // What a second Claude read ten days ago is not of this week, whenever GPT read it again.
+    await db.sql`UPDATE harness.content_rounds SET finished_at = finished_at - interval '9 days' WHERE id IN (SELECT round_id FROM harness.content_round_answers WHERE checker = 'codex' AND model LIKE 'sonnet-%')`;
+    expect(await gptGap(db.sql)).toEqual({ ...after, instead: 0, again: 0, objected: 0 });
+    expect(await gptSample(db.sql, 'bank')).not.toContain(id);
+    // One with a doubt belongs to the sample too; when a second Claude reads it once more, it does not come first in every round.
+    await db.sql`DELETE FROM harness.content_rounds`;
+    await db.sql`UPDATE content_checks SET model = 'claude-sonnet-5-5' WHERE item_id = ${id} AND checker = 'codex'`;
+    codexModel = 'claude-sonnet-5-5';
+    try {
+      await questionChecker.runDue(MIDNIGHT);
+      expect((await round())!.asked.find((a) => a.id === id)).toMatchObject({ again: true, doubted: true });
+      await answer();
+      await questionChecker.runDue(MIDNIGHT);
+    } finally { codexModel = 'gpt-6.3-astra'; }
+    expect(await gptSample(db.sql, 'bank')).not.toContain(id);
+    await db.sql`UPDATE harness.content_rounds SET created_at = created_at - interval '3 days'`;
+    expect(await gptSample(db.sql, 'bank')).toContain(id);
+    await db.sql`UPDATE harness.accounts SET windows = '{}'::jsonb WHERE provider = 'codex'`;
+    await db.sql`UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'hurt.auto'`;
+  });
+
   it('a second Claude hands no question to a person, and does not take back what Codex said', async () => {
     const watched = async (id: string) => (await db.sql<Array<{ doubts: number }>>`SELECT doubts FROM harness.question_watch WHERE question_id = ${id}::uuid`)[0]?.doubts;
     const said = () => db.sql`SELECT model, verdict FROM content_checks WHERE game = 'bank' AND item_id = ${ids[1]!} AND checker = 'codex'`;
@@ -186,6 +255,26 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect([await watched(ids[0]!), await watched(ids[1]!)]).toEqual([2, 1]);
     expect(await said()).toMatchObject([{ model: 'gpt-6.3-astra', verdict: 'ambiguous' }]);
     expect((await questionChecker.status()).doubts).toEqual([]);
+  });
+
+  it('stopped by Postgres while somebody holds a question, it changes nothing and settles the round the next time', async (test) => {
+    if ((await db.sql`SELECT 1 FROM pg_proc WHERE proname = 'kick_off_copies_follow'`).length === 0) return test.skip();
+    const [{ pool }] = await db.sql<Array<{ pool: string }>>`SELECT (kick_off_copy_ids(${ids[2]!}::uuid))[1] AS pool`;
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qc2', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 2?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
+    await questionChecker.runDue(MIDNIGHT);
+    await answer((_checker, q) => (q.id === ids[0] ? { wrong: true } : undefined));
+    const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const script = db.sql.begin(async (tx) => {
+      await tx`SELECT 1 FROM questions WHERE id = ${ids[2]!}::uuid FOR UPDATE`; await pause(500);
+      await tx`UPDATE questions SET prompt = prompt || '{"ka": "better"}' WHERE id = ${ids[2]!}::uuid`;
+    });
+    await pause(50);
+    await questionChecker.runDue(MIDNIGHT);
+    await script;
+    expect([(await round())!.asked.length > 0, await statusOf(ids[0]!)]).toEqual([true, 'published']);
+    expect((await db.sql`SELECT payload->'prompt'->>'ka' AS ka FROM room_pool WHERE item_id = ${pool}`)[0]!.ka).toBe('better');
+    await questionChecker.runDue(MIDNIGHT);
+    expect([(await last()).status, await statusOf(ids[0]!)]).toEqual(['done', 'archived']);
   });
 
   it('takes a question both turn down off everywhere, keeps one only one turns down, and a person can put it back', async () => {
@@ -213,6 +302,55 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect(await statusOf(ids[0]!)).toBe('published');
   });
 
+  it('takes nothing off that a person marked Good, whenever they did, themselves or its Kick Off copy: a person decides', async () => {
+    const [{ id: copy }] = await db.sql<[{ id: string }]>`SELECT 'zq-' || left(encode(sha256(convert_to(${ids[1]!}, 'UTF8')), 'hex'), 16) AS id`;
+    const good = (game: string, shelf: string, item: string) => db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id)
+      VALUES (${game}, ${shelf}, ${item}, 'good', '{}', '', 'Invented', '[]', '{}', '', 'Milo', 'milo-qc')`;
+    try {
+      await questionChecker.runDue(MIDNIGHT);
+      await good('daily-challenges', 'bank', ids[0]!);
+      await good('zone-match', 'kickoff', copy);
+      await answer((_c, q) => (ids.slice(0, 3).includes(q.id) ? { wrong: true } : undefined));
+      await questionChecker.runDue(MIDNIGHT);
+      expect(await Promise.all(ids.slice(0, 3).map(statusOf))).toEqual(['published', 'published', 'archived']);
+      expect((await questionChecker.status()).doubts.map((d) => d.id).sort()).toEqual(ids.slice(0, 2).sort());
+    } finally { await db.sql`DELETE FROM harness.content_marks WHERE member_id = 'milo-qc'`; }
+  });
+
+  it('loses no Good mark that is given while a round is settled', async () => {
+    const other = postgres(url!, { max: 1, onnotice: () => undefined });
+    const good = (id: string) => contentMarks.set('daily-challenges', 'bank', setMarkBodySchema.parse({ itemId: id, mark: 'good', title: 'Invented' }), 'u');
+    const waits = async (n = 1) => { await vi.waitFor(async () => expect(await other`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).toHaveLength(n), { timeout: 20_000, interval: 50 }); };
+    try {
+      // Somebody is writing one: the round waits for it, and reads it.
+      await questionChecker.runDue(MIDNIGHT);
+      await answer((_c, q) => (q.id === ids[0] ? { wrong: true } : undefined));
+      let settled: Promise<unknown> = Promise.resolve();
+      await other.begin(async (tx) => {
+        await tx`SELECT pg_advisory_xact_lock_shared(hashtext('harness_good_marks'))`;
+        await tx`INSERT INTO harness.content_marks (game, shelf, item_id, mark, title, member, member_id) VALUES ('daily-challenges', 'bank', ${ids[0]!}, 'good', 'Invented', 'Milo', 'milo-qc')`;
+        settled = questionChecker.runDue(new Date('2026-12-26T12:00:00Z'));
+        await vi.waitFor(async () => expect(await tx`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`).not.toHaveLength(0), { timeout: 20_000, interval: 50 });
+      });
+      await settled;
+      expect(await statusOf(ids[0]!)).toBe('published');
+      // The question goes off first: whoever marks it that moment hears so, and is not told that the mark counts.
+      let said: Promise<unknown> = Promise.resolve();
+      await db.sql.begin(async (tx) => {
+        await tx`SELECT pg_advisory_xact_lock(hashtext('harness_good_marks'))`;
+        await tx`UPDATE questions SET status = 'archived' WHERE id = ${ids[1]!}::uuid`;
+        said = good(ids[1]!).then(() => 'marked', (e: Error) => e.message);
+        await waits();
+      });
+      expect(await said).toContain('took it out of the game');
+      expect(await db.sql`SELECT 1 FROM harness.content_marks WHERE item_id = ${ids[1]!}`).toHaveLength(0);
+      // One that was off before is marked like any other.
+      expect((await good(ids[1]!)).marks).toMatchObject([{ mark: 'good' }]);
+    } finally {
+      await db.sql`DELETE FROM harness.content_marks WHERE member_id = 'milo-qc'`;
+      await other.end();
+    }
+  }, 60_000);
   it('asks a doubted question again first, and after three single objections leaves it for a person', async () => {
     for (let n = 0; n < 3; n += 1) {
       await questionChecker.runDue(MIDNIGHT);
@@ -227,6 +365,87 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect((await questionChecker.status()).doubts).toEqual([]);
     expect(await db.sql`SELECT verdict FROM content_checks WHERE game = 'bank' AND checker = 'person' AND item_id = ${ids[5]!}`).toHaveLength(1);
     expect(await statusOf(ids[5]!)).toBe('published');
+  });
+
+  it('asks what players reported before everything else, however much is doubted, and a round that fails with it holds nothing up', async () => {
+    await db.sql`UPDATE harness.policies SET value = '6'::jsonb WHERE key = 'content_check.bank.per_day'`;
+    try {
+      const watch = (id: string, at: Date) => db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, doubts) SELECT id, ${at}, updated_at, 1 FROM questions WHERE id = ${id}::uuid`;
+      for (const id of ids.slice(0, 5)) await watch(id, new Date('2026-12-01T00:00:00Z'));
+      const reported = ids.slice(6, 11);
+      for (const id of reported) await watch(id, REPORTED);
+      const asked = async () => (await round())!.asked.filter((a) => !a.test).map((a) => a.id);
+      await questionChecker.runDue(MIDNIGHT);
+      const first = await asked();
+      expect(first).toHaveLength(6);
+      expect(first).toEqual(expect.arrayContaining(reported));
+      await db.sql`UPDATE harness.content_rounds SET status = 'failed', created_at = ${MIDNIGHT} WHERE game = 'bank'`;
+      await db.sql`UPDATE harness.jobs SET status = 'cancelled' WHERE status = 'queued'`;
+      await questionChecker.runDue(new Date(MIDNIGHT.getTime() + 86_400_000));
+      const next = await asked();
+      expect(next.filter((id) => ids.slice(0, 5).includes(id))).toHaveLength(4);
+      expect(next.filter((id) => reported.includes(id))).toEqual([]);
+    } finally { await db.sql`UPDATE harness.policies SET value = '360'::jsonb WHERE key = 'content_check.bank.per_day'`; }
+  });
+
+  it('leaves room for others beside what players reported, so that a wrong one goes off in its first round', async () => {
+    for (let n = 20; n < 28; n += 1) ids.push(await add(n));
+    const reported = ids.slice(0, 10);
+    for (const id of reported) await db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, doubts) SELECT id, ${REPORTED}, updated_at, 1 FROM questions WHERE id = ${id}::uuid`;
+    await questionChecker.runDue(MIDNIGHT);
+    const asked = (await round())!.asked.filter((a) => !a.test).map((a) => a.id);
+    const mine = asked.filter((id) => reported.includes(id));
+    expect([asked.length, mine.length]).toEqual([15, 5]);
+    await answer((_c, q) => (q.id === mine[0] ? { wrong: true } : undefined));
+    await questionChecker.runDue(MIDNIGHT);
+    expect(await statusOf(mine[0]!)).toBe('archived');
+  });
+
+  it('keeps enough others beside repaired, reported and doubted ones and those left to a person', async () => {
+    for (let n = 30; n < 50; n += 1) ids.push(await add(n));
+    const [repaired, reported, doubted, left] = [ids.slice(0, 4), ids.slice(4, 10), ids.slice(10, 15), ids.slice(15, 18)];
+    const watch = (id: string, at: Date, doubts: number) => db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, doubts) SELECT id, ${at}, updated_at - make_interval(mins => ${doubts > 2 ? 5 : 0}), ${doubts} FROM questions WHERE id = ${id}::uuid`;
+    for (const id of reported) await watch(id, REPORTED, 1);
+    for (const id of doubted) await watch(id, new Date('2026-12-01T00:00:00Z'), 2);
+    // Edited since they were asked, so they come before the others, which have all had their turn.
+    for (const id of left) await watch(id, new Date('2026-12-01T00:00:00Z'), 3);
+    for (const id of ids.slice(18)) await watch(id, new Date('2026-12-02T00:00:00Z'), 0);
+    const text = (id: string) => ({ prompt: L(`Which moon club won repaired cup ${ids.indexOf(id)}?`), options: OPTIONS.map(L), correctIndex: 1 });
+    try {
+      for (const id of repaired) {
+        await db.sql`UPDATE questions SET status = 'archived' WHERE id = ${id}::uuid`;
+        await db.sql`INSERT INTO harness.question_repairs (question_id, state, before, after, objections) VALUES (${id}::uuid, 'proposed', ${db.sql.json(text(id))}, ${db.sql.json(text(id))}, 'Two clubs fit')`;
+      }
+      await questionChecker.runDue(MIDNIGHT);
+      const asked = (await round())!.asked.filter((a) => !a.test);
+      const own = asked.filter((a) => !(a as { repair?: string }).repair).map((a) => a.id);
+      expect([asked.length, own.length]).toEqual([18, 14]);
+      expect(own.filter((id) => [...reported, ...doubted, ...left].includes(id))).toHaveLength(4);
+      // One place is for a doubt from before, however many reports wait.
+      expect([reported, doubted].map((some) => own.filter((id) => some.includes(id)).length)).toEqual([3, 1]);
+      const wrong = own.find((id) => reported.includes(id))!;
+      await answer((_c, q) => (q.id === wrong ? { wrong: true } : undefined));
+      await questionChecker.runDue(new Date('2026-12-26T12:00:00Z'));
+      expect(await statusOf(wrong)).toBe('archived');
+    } finally { await db.sql`DELETE FROM harness.question_repairs`; }
+  });
+
+  it('gives the only place for a doubt to the older one, and to a report when that one cannot be asked', async () => {
+    await db.sql`UPDATE harness.policies SET value = '10'::jsonb WHERE key = 'content_check.bank.per_day'`;
+    try {
+      const watch = (id: string, at: Date) => db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, doubts) SELECT id, ${at}, updated_at, 1 FROM questions WHERE id = ${id}::uuid`;
+      const doubted = async () => (await round())!.asked.filter((a) => a.doubted).map((a) => a.id);
+      const older = await add(60);
+      await watch(older, new Date('2026-12-01T00:00:00Z'));
+      await watch(ids[0]!, REPORTED);
+      await questionChecker.runDue(MIDNIGHT);
+      expect(await doubted()).toEqual([older]);
+      await db.sql`UPDATE harness.content_rounds SET status = 'done', created_at = ${MIDNIGHT} WHERE game = 'bank'`;
+      await db.sql`UPDATE harness.jobs SET status = 'cancelled' WHERE status = 'queued'`;
+      await db.sql`UPDATE question_payloads SET payload = payload || '{"image": {"url": "x"}}' WHERE question_id = ${older}::uuid`;
+      await questionChecker.runDue(new Date(MIDNIGHT.getTime() + 86_400_000));
+      expect(await doubted()).toEqual([ids[0]]);
+    } finally { await db.sql`UPDATE harness.policies SET value = '360'::jsonb WHERE key = 'content_check.bank.per_day'`; }
   });
 
   it('a label corrected in the middle of a round is no new text: the third objection still reaches a person', async () => {
@@ -256,6 +475,178 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     }
     await db.sql`UPDATE harness.policies SET value = '360'::jsonb WHERE key = 'content_check.bank.per_day'`;
     expect(seen.map((s) => s.map((id) => ids.indexOf(id)).sort((a, b) => a - b))).toEqual([[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11], [0, 1, 2, 3]]);
+  });
+
+  /** Read, then pressed. */
+  const out = async (id: string, by: string) => questionChecker.takeOut(id, by, (await questionChecker.byHand(id)).version);
+  it('a person takes a question out everywhere; no agent mends it, no list asks about it, and only the undo of that very removal brings it back', async () => {
+    const id = ids[0]!;
+    const pool = (await db.sql<Array<{ id: string }>>`SELECT 'zq-' || left(encode(sha256(convert_to(${id}, 'UTF8')), 'hex'), 16) AS id`)[0]!.id;
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qo', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
+    await db.sql`INSERT INTO partner_content_pool (partner_slug, game_id, question_id) VALUES ('moonbet', 'countdown', ${id}::uuid)`;
+    const on = async () => [await statusOf(id), ...(await db.sql`SELECT enabled FROM room_pool WHERE item_id = ${pool}`).map((r) => r.enabled), ...(await db.sql`SELECT active FROM partner_content_pool`).map((r) => r.active)];
+    expect(await questionChecker.byHand(id)).toEqual({ id, status: 'published', can: true, why: null, taken: null, version: expect.stringMatching(/^\d+\/\d+\/\d+$/) });
+    // Kick Off's list knows it by its copy's id; a number question of Kick Off's own has none here.
+    expect(await questionChecker.byHand(pool)).toEqual({ ...(await questionChecker.byHand(id)), reads: { title: 'Which moon club won invented cup 0?', options: OPTIONS.map((text, i) => ({ text, right: i === 1 })) }, copyOn: true });
+    await expect(questionChecker.byHand('zq-0123456789abcdef')).rejects.toThrow(/in Kick Off only/);
+    // Read by a person, corrected by another one, and only then pressed: it stays in.
+    const { version } = await questionChecker.byHand(id);
+    await db.sql`UPDATE question_payloads SET payload = payload WHERE question_id = ${id}::uuid`;
+    await expect(questionChecker.takeOut(id, 'Ada', version)).rejects.toThrow(/corrected it a moment ago/);
+    await expect(questionChecker.takeOut(id, 'Ada', undefined)).rejects.toThrow(/read it again first/);
+    const first = await questionChecker.takeOut(id, 'Ada', (await questionChecker.byHand(id)).version);
+    expect(first).toMatchObject({ status: 'archived', can: false, taken: { by: 'Ada', at: expect.any(String) } });
+    expect(await on()).toEqual(['archived', false, false]);
+    await expect(out(id, 'Bo')).rejects.toThrow(/not in the games/);
+    // The nights go on without it: nothing is written for it, and it waits for nobody.
+    for (let i = 0; i < 3; i += 1) { await questionChecker.runDue(MIDNIGHT); await answer(); }
+    expect(await db.sql`SELECT 1 FROM harness.question_repairs WHERE question_id = ${id}::uuid`).toHaveLength(0);
+    expect((await questionChecker.status()).off).toEqual([]);
+    expect((await questionChecker.status()).counts).toMatchObject({ off: 0, person: 0 });
+    expect(await on()).toEqual(['archived', false, false]);
+    // The checkers' own way back is not for it.
+    await expect(questionChecker.putBack(id, 'Bo')).rejects.toThrow(/Ada took it out/);
+
+    expect(await questionChecker.takeBack(id, first.taken!.at, 'Ada')).toEqual({ id, left: null });
+    // An undo is no word about whether the question is right, and it was never asked before.
+    expect(await db.sql`SELECT 1 FROM content_checks WHERE item_id IN (${id}, ${pool}) AND checker = 'person'`).toHaveLength(0);
+    expect(await on()).toEqual(['published', true, true]);
+    expect(await questionChecker.byHand(id)).toMatchObject({ can: true, taken: null });
+    // Somebody takes it out again: the undo of the first removal, still open in a window, does nothing.
+    const second = await out(id, 'Bo');
+    await expect(questionChecker.takeBack(id, first.taken!.at, 'Ada')).rejects.toThrow(/taken out again/);
+    expect(await on()).toEqual(['archived', false, false]);
+    expect(await questionChecker.takeBack(id, second.taken!.at, 'Bo')).toEqual({ id, left: null });
+  });
+
+  it('a copy that waits for its final check waits no more, until the undo; a copy corrected since it was read keeps the question in', async () => {
+    const id = ids[0]!;
+    const pool = (await db.sql<Array<{ id: string }>>`SELECT 'zq-' || left(encode(sha256(convert_to(${id}, 'UTF8')), 'hex'), 16) AS id`)[0]!.id;
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, enabled, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qw', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, false, ARRAY['mcq'])`;
+    await db.sql`INSERT INTO content_pending (game, item_id, content_hash) VALUES ('zone_match', ${pool}, ${'a'.repeat(32)})`;
+    const waits = async () => (await db.sql`SELECT content_hash FROM content_pending WHERE item_id = ${pool}`).map((r) => r.content_hash);
+    const { version } = await questionChecker.byHand(pool);
+    await db.sql`UPDATE room_pool SET payload = payload WHERE item_id = ${pool}`;
+    await expect(questionChecker.takeOut(id, 'Ada', version)).rejects.toThrow(/corrected it a moment ago/);
+    const first = await out(id, 'Ada');
+    expect(await waits()).toEqual([]);
+    // The log knows it, which is what the next load of the pool goes by, and names no version that was live; the undo takes that back.
+    expect((await db.sql`SELECT payload_md5 FROM content_changes WHERE item_id = ${pool} AND action = 'switched_off'`).map((r) => r.payload_md5)).toEqual([null]);
+    const off = async () => (await db.sql`SELECT actor FROM content_changes WHERE item_id = ${pool} AND action = 'switched_off'`).map((r) => r.actor);
+    expect(await off()).toEqual(['Ada']);
+    expect(await questionChecker.takeBack(id, first.taken!.at, 'Ada')).toEqual({ id, left: null });
+    expect(await waits()).toEqual(['a'.repeat(32)]); expect(await off()).toEqual([]);
+    expect((await questionChecker.byHand(pool)).copyOn).toBe(false);
+    // Off without waiting (an earlier load left it out): it is written down as well.
+    await db.sql`DELETE FROM content_pending WHERE item_id = ${pool}`;
+    const quiet = await out(id, 'Ada');
+    expect(await off()).toEqual(['Ada']);
+    await questionChecker.takeBack(id, quiet.taken!.at, 'Ada'); expect(await off()).toEqual([]);
+    await db.sql`INSERT INTO content_pending (game, item_id, content_hash) VALUES ('zone_match', ${pool}, ${'a'.repeat(32)})`;
+    // Changed while it was out: it does not wait again by itself.
+    const second = await out(id, 'Ada');
+    await db.sql`UPDATE room_pool SET payload = payload WHERE item_id = ${pool}`;
+    await questionChecker.takeBack(id, second.taken!.at, 'Ada');
+    expect(await waits()).toEqual([]);
+  });
+
+  it('the undo leaves alone what somebody else did since: the question, its Kick Off copy, a partner game', async () => {
+    const id = ids[0]!;
+    const pool = (await db.sql<Array<{ id: string }>>`SELECT 'zq-' || left(encode(sha256(convert_to(${id}, 'UTF8')), 'hex'), 16) AS id`)[0]!.id;
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qp', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
+    await db.sql`INSERT INTO partner_content_pool (partner_slug, game_id, question_id) VALUES ('moonbet', 'countdown', ${id}::uuid), ('moonbet', 'true-false', ${id}::uuid)`;
+    // Put back and retired through the ordinary page of a question: the old undo is over.
+    const first = await out(id, 'Ada');
+    await db.sql`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid`; await db.sql`UPDATE questions SET status = 'archived' WHERE id = ${id}::uuid`;
+    await expect(questionChecker.takeBack(id, first.taken!.at, 'Ada')).rejects.toThrow(/changed since/);
+    expect(await questionChecker.byHand(id)).toMatchObject({ status: 'archived', can: false, taken: null });
+    expect(await statusOf(id)).toBe('archived');
+    // Published on its own page: that removal is over, no list asks about it, and it can be taken out anew.
+    await db.sql`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid`;
+    expect((await questionChecker.status()).doubts).toEqual([]);
+    expect(await questionChecker.byHand(id)).toMatchObject({ can: true, taken: null });
+    // Only what nobody touched comes back.
+    await db.sql`UPDATE room_pool SET enabled = true WHERE item_id = ${pool}`; await db.sql`UPDATE partner_content_pool SET active = true`;
+    const again = await out(id, 'Ada');
+    await db.sql`UPDATE room_pool SET enabled = true WHERE item_id = ${pool}`; await db.sql`UPDATE room_pool SET enabled = false WHERE item_id = ${pool}`;
+    await db.sql`UPDATE partner_content_pool SET active = false WHERE game_id = 'countdown'`;
+    expect((await questionChecker.takeBack(id, again.taken!.at, 'Ada')).left).toMatch(/not in Kick Off and a partner game/);
+    expect(await statusOf(id)).toBe('published');
+    expect((await db.sql`SELECT enabled FROM room_pool WHERE item_id = ${pool}`)[0]!.enabled).toBe(false);
+    expect((await db.sql`SELECT game_id FROM partner_content_pool WHERE active`).map((r) => r.game_id)).toEqual(['true-false']);
+    // Another live question asks the same words by now: Kick Off keeps this copy off, and the undo says so.
+    await db.sql`UPDATE room_pool SET enabled = true WHERE item_id = ${pool}`;
+    const third = await out(id, 'Ada');
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', 'zq-0000000000000abc', 'easy', 'fp-same', ${db.sql.json({ id: 'zq-0000000000000abc', prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
+    expect((await questionChecker.takeBack(id, third.taken!.at, 'Ada')).left).toMatch(/not in Kick Off: .*asks the same/);
+  });
+
+  it('a removal by hand that is over is nobody\'s inheritance: the checkers take off, a person keeps, as if it had never been', async () => {
+    const id = ids[0]!;
+    const pool = (await db.sql<Array<{ id: string }>>`SELECT 'zq-' || left(encode(sha256(convert_to(${id}, 'UTF8')), 'hex'), 16) AS id`)[0]!.id;
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qh', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
+    await out(id, 'Ada');
+    await db.sql`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid`;
+    // Doubted three times: a person can still say that it stays.
+    await db.sql`UPDATE harness.question_watch SET doubts = 3, asked_at = now(), seen_at = now() + interval '1 minute' WHERE question_id = ${id}::uuid`;
+    expect((await questionChecker.status()).doubts).toMatchObject([{ id }]);
+    await questionChecker.putBack(id, 'Bo');
+    expect((await questionChecker.status()).doubts).toEqual([]);
+    // Out by hand and published once more, then taken off as doubtful: only that is put back, not the copy of before.
+    await db.sql`UPDATE room_pool SET enabled = true WHERE item_id = ${pool}`; await db.sql`DELETE FROM content_checks WHERE item_id = ${id}`;
+    await out(id, 'Ada');
+    await db.sql`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid`;
+    expect(await db.sql.begin((tx) => takeOffDoubted(tx as never, id, 'untrue'))).toBe('off');
+    const [w] = await db.sql<Array<{ off_by: string | null; off_with: { pool: string[] } }>>`SELECT off_by, off_with FROM harness.question_watch WHERE question_id = ${id}::uuid`;
+    expect(w).toMatchObject({ off_by: null, off_with: { pool: [] } });
+    await questionChecker.putBack(id, 'Bo');
+    expect((await db.sql`SELECT enabled FROM room_pool WHERE item_id = ${pool}`)[0]!.enabled).toBe(false);
+  });
+
+  it('a repair an older server ordered for a question a person took out never brings it back', async () => {
+    const id = ids[0]!;
+    const { decideRepair } = await import('../../src/modules/harness/harness.question-repairs.js');
+    await out(id, 'Ada');
+    const [q] = await db.sql<Array<{ prompt: Record<string, string>; options: Array<{ text: Record<string, string> }> }>>`SELECT q.prompt, p.payload->'options' AS options FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}::uuid`;
+    const before = { prompt: q!.prompt, options: q!.options.map((o) => o.text), correctIndex: 1 };
+    const [r] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.question_repairs (question_id, state, before, after) VALUES (${id}::uuid, 'proposed', ${db.sql.json(before)}, ${db.sql.json({ ...before, prompt: L('Which moon club won in 2041?') })}) RETURNING id`;
+    const hash = contentHash({ ...before, prompt: L('Which moon club won in 2041?'), category: { id: CAT } });
+    expect(await db.sql.begin((tx) => decideRepair(tx as never, r!.id, hash, ['codex', 'claude'].map((checker) => ({ checker, model: null, verdict: 'ok' })) as never, randomUUID()))).toBe('failed');
+    expect(await statusOf(id)).toBe('archived');
+  });
+
+  it('what the checkers took off is no removal of a person, and one they mend later is theirs again', async () => {
+    const id = ids[0]!;
+    await questionChecker.runDue(MIDNIGHT); await answer((_c, q) => (q.id === id ? { wrong: true } : undefined)); await questionChecker.runDue(MIDNIGHT);
+    expect(await questionChecker.byHand(id)).toMatchObject({ status: 'archived', can: false, taken: null });
+    const [{ at }] = await db.sql<Array<{ at: Date }>>`SELECT off_at AS at FROM harness.question_watch WHERE question_id = ${id}::uuid`;
+    await expect(questionChecker.takeBack(id, at.toISOString(), 'Ada')).rejects.toThrow();
+    expect((await questionChecker.status()).off).toMatchObject([{ id }]);
+  });
+
+  it('takes no question of a quiz page out, even one that gets there while a person decides, and only questions with options', async () => {
+    await db.sql`INSERT INTO campaign_quizzes (slug, title, internal_name, question_set_slug, h1, seo_title, breadcrumb_label, status, question_source, next_refresh_at)
+      VALUES ('moon-league', 'Moon', 'Moon', 'moon-league', 'Moon', 'Moon', 'Moon', 'published', 'existing', now() + interval '10 days')`;
+    // The page is being published, with the question locked, when the button is pressed.
+    let pressed: Promise<unknown> | undefined;
+    await db.sql.begin(async (tx) => {
+      await tx`SELECT 1 FROM questions WHERE id = ${ids[2]!}::uuid FOR UPDATE`;
+      pressed = out(ids[2]!, 'Ada').then(() => 'out', (e: Error) => e.message);
+      await new Promise((r) => setTimeout(r, 300));
+      await tx`INSERT INTO campaign_quiz_questions (quiz_slug, question_id, difficulty, display_order) VALUES ('moon-league', ${ids[2]!}::uuid, 'easy', 1)`;
+    });
+    expect(await pressed).toMatch(/quiz page moon-league/);
+    expect(await statusOf(ids[2]!)).toBe('published');
+    expect(await questionChecker.byHand(ids[2]!)).toMatchObject({ can: false, why: expect.stringContaining('moon-league') });
+    // A page that is not open yet counts too, and so does a question a daily game made.
+    await db.sql`UPDATE campaign_quizzes SET status = 'preview' WHERE slug = 'moon-league'`;
+    await expect(out(ids[2]!, 'Ada')).rejects.toThrow(/moon-league/);
+    await db.sql`INSERT INTO harness.type_drafts (question_id, kind, state, words, before) VALUES (${ids[3]!}::uuid, 'countdown_list', 'published', '{}', '{}')`;
+    await expect(out(ids[3]!, 'Ada')).rejects.toThrow(/daily game/);
+    const list = await add(77);
+    await db.sql`UPDATE questions SET type = 'countdown_list' WHERE id = ${list}::uuid`;
+    expect(await questionChecker.byHand(list)).toMatchObject({ can: false, why: expect.stringContaining('options') });
+    await expect(out(list, 'Ada')).rejects.toThrow(/options/);
   });
 
   it('leaves a question of a quiz page on, and puts the page up for its own check', async () => {
@@ -314,10 +705,13 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     // One a person keeps as it reads, one a checker leaves out: both had their turn.
     const text = await db.sql<Array<{ id: string; prompt: Record<string, string>; options: Array<{ text: Record<string, string> }> }>>`SELECT q.id, q.prompt, p.payload->'options' AS options FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${more[0]!}::uuid`;
     await db.sql`INSERT INTO content_checks (game, item_id, checker, content_hash, verdict, how) VALUES ('bank', ${more[0]!}, 'person', ${contentHash({ prompt: text[0]!.prompt, options: text[0]!.options.map((o) => o.text), correctIndex: 1, category: { id: CAT } })}, 'ok', 'known')`;
+    await db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, doubts) VALUES (${more[0]!}, 'epoch', now(), 1), (${more[1]!}, 'epoch', now(), 1)`;
+    await db.sql`UPDATE questions SET prompt = prompt || '{"ka": "changed meanwhile"}' WHERE id = ${more[1]!}`;
     await answer((_c, q) => (q.id === more[0] ? { wrong: true } : undefined));
     await questionChecker.runDue(new Date('2026-12-26T12:00:00Z'));
     expect(await statusOf(more[0]!)).toBe('published');
-    expect((await db.sql`SELECT 1 FROM harness.question_watch WHERE question_id = ${more[0]!}::uuid`)).toHaveLength(1);
+    // The old doubt goes with the person's word; about a text that was changed meanwhile it stays.
+    expect((await db.sql`SELECT doubts FROM harness.question_watch WHERE question_id = ANY(${[more[0]!, more[1]!]}::uuid[]) ORDER BY question_id = ${more[1]!}::uuid`).map((w) => w.doubts)).toEqual([0, 1]);
   });
 
   it('carries on when the database refuses to let a question go, and leaves it to a person', async () => {
@@ -346,7 +740,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
 
   describe('repairs', () => {
     const W: Record<string, string> = { ka: 'მთვარე', ru: 'луна', el: 'φεγγάρι', ar: 'قمر' };
-    const T = (en: string) => Object.fromEntries(LANGS.map((l) => [l, l === 'en' ? en : `${W[l] ?? l} ${en}`]));
+    const T = (en: string) => Object.fromEntries(LANGS.map((l) => [l, l === 'en' ? en : W[l] ? `${W[l]} “${en}”` : `${l} ${en}`]));
     const fix = (id: string, over: object = {}) => ({ id, action: 'fixed', note: 'The year was missing', source: 'https://moon', question: T(`Which moon club won cup ${id} in 2041?`), options: OPTIONS.map(T), answer: 'C', ...over });
     const poolId = async (id: string) => (await db.sql<Array<{ id: string }>>`SELECT 'zq-' || left(encode(sha256(convert_to(${id}, 'UTF8')), 'hex'), 16) AS id`)[0]!.id;
     const states = async () => Object.fromEntries((await db.sql<Array<{ question_id: string; state: string; note: string | null }>>`SELECT question_id, state, note FROM harness.question_repairs`).map((r) => [r.question_id, r.state]));

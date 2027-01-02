@@ -14,9 +14,11 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import postgres from 'postgres';
 import { z } from 'zod';
+import { ofCountryDays } from '../src/modules/daily/daily.countries.table.js';
 import { dayRaceSchema } from '../src/modules/football-race/football-race.types.js';
 import { CONTENT_START, LAST_DAY } from '../src/modules/football-race/football-race.days.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
+import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
 
 const FOOTBALL_RACE_CONTENT_LOCK = 'football_race_content';
 const fileSchema = z.object({
@@ -48,6 +50,7 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const target = resolvePistasSeedTarget(process.env.DATABASE_URL, args.target);
   if (!args.file) throw new Error('--file <days.json> is required');
+  await stopOnBrokenWords(target, args.file);
   const file = fileSchema.parse(JSON.parse(readFileSync(resolve(args.file), 'utf8')));
   const days = file.days.map((d) => {
     const race = dayRaceSchema.safeParse(d.race);
@@ -76,14 +79,22 @@ async function main(): Promise<void> {
         SELECT day::text AS day, content_version FROM football_race_days WHERE day = ANY(${days.map((d) => d.day)}::date[])`).map((r) => [r.day, Number(r.content_version)]));
       const changed = days.filter((d) => existing.has(d.day) && existing.get(d.day) !== d.version);
       if (changed.length > 0 && !args.allowCorrection) throw new Error(`${changed.length} day(s) already seeded with other content (first ${changed[0].day}); add --allow-correction`);
+      // Nor the four of a country's own race: its answers are public once that day is over.
+      const fourOf = (racers: readonly string[]) => [...racers].sort().join('|');
+      const theirs = new Set((await ofCountryDays(tx, () => tx<Array<{ racers: string[] }>>`SELECT ARRAY(SELECT jsonb_array_elements_text(content->'racers')) AS racers FROM daily_country_days WHERE game = 'football-race'`)).map((r) => fourOf(r.racers)));
+      const taken = days.filter((d) => existing.get(d.day) !== d.version && theirs.has(fourOf(d.race.racers)));
+      if (taken.length > 0) throw new Error(`${taken.length} day(s) have the four nations of a country's own race (first ${taken[0].day}); nothing written`);
       let written = 0;
       let unranked = 0;
+      // (A database from before the countries' days has no such column.)
+      const [own] = await tx`SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'football_race_runs' AND column_name = 'market'`;
       for (const d of days) {
         if (existing.get(d.day) === d.version) continue;
         await tx`
           INSERT INTO football_race_days (day, number, content_version, race) VALUES (${d.day}, ${d.number}, ${d.version}, ${tx.json(d.race as never)})
           ON CONFLICT (day) DO UPDATE SET number = EXCLUDED.number, content_version = EXCLUDED.content_version, race = EXCLUDED.race, updated_at = now()`;
-        if (existing.has(d.day)) unranked += (await tx`UPDATE football_race_runs SET ranked = false WHERE day = ${d.day} AND ranked`).count;
+        // Who has a country's own race that day keeps it, with the place and the rewards: it is not the one that is corrected.
+        if (existing.has(d.day)) unranked += (await tx`UPDATE football_race_runs SET ranked = false WHERE day = ${d.day} AND ranked ${own ? tx`AND market = ''` : tx``}`).count;
         written += 1;
       }
       return { written, corrected: changed.length, unranked };

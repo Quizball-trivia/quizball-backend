@@ -20,10 +20,3 @@ CREATE TABLE harness.maker_cost_days (
 );
 COMMENT ON COLUMN harness.maker_cost_days.list_cents IS 'USD cents at list price, nothing is paid';
 ALTER TABLE harness.maker_cost_days ENABLE ROW LEVEL SECURITY;
-DO $$
-BEGIN
-  IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'qb_ai_readonly') THEN
-    GRANT SELECT ON harness.maker_cost_days TO qb_ai_readonly;
-    CREATE POLICY read_maker_costs ON harness.maker_cost_days FOR SELECT TO qb_ai_readonly USING (true);
-  END IF;
-END $$;
